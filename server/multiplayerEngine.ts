@@ -15,6 +15,11 @@ import {
   pickNextPatrolPoint,
 } from '../src/game/botAi.ts';
 import {
+  PREMATCH_DEFAULT_COUNTDOWN_SEC,
+  clampHarborPlayerPosition,
+  getHarborDockSpawnPosition,
+} from '../src/game/preMatchShip.ts';
+import {
   INDONESIA_SERVER_ID,
   arePartiesMatchmakingCompatible,
   computeAuthoritativeMatchRewards,
@@ -151,6 +156,8 @@ interface PreMatchRoom {
   maxPlayers: number;
   minPlayersToStart: number;
   countdownSec: number;
+  totalCountdownSec: number;
+  departureAtMs: number;
   status: 'gathering' | 'countdown' | 'launching';
   botDifficulty: BotDifficulty;
   botsEnabled: boolean;
@@ -343,8 +350,14 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
     Math.min(maxRoomPlayers, options.botFillTargetPlayers ?? maxRoomPlayers)
   );
   const matchmakingTimeoutMs = Math.max(1500, options.matchmakingTimeoutMs ?? 45_000);
-  const preMatchCountdownSec = Math.max(1, options.preMatchCountdownSec ?? 8);
-  const preMatchAllReadySec = Math.max(1, options.preMatchAllReadySec ?? 2);
+  const preMatchCountdownSec = Math.max(
+    1,
+    options.preMatchCountdownSec ?? PREMATCH_DEFAULT_COUNTDOWN_SEC
+  );
+  const preMatchAllReadySec = Math.max(
+    1,
+    options.preMatchAllReadySec ?? preMatchCountdownSec
+  );
   const tickRateHz = Math.max(10, Math.min(30, options.tickRateHz ?? 20));
   const reconnectGraceMs = Math.max(1500, options.reconnectGraceMs ?? 25_000);
   const heartbeatTimeoutMs = Math.max(5000, options.heartbeatTimeoutMs ?? 20_000);
@@ -487,14 +500,23 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
   }
 
   function broadcastPreMatchState(room: PreMatchRoom) {
+    const now = Date.now();
     const { humanCount, botCount } = getPreMatchCounts(room);
+    const liveCountdown = Math.max(
+      0,
+      Math.ceil((room.departureAtMs - now) / 1000)
+    );
+    room.countdownSec = Math.max(0, (room.departureAtMs - now) / 1000);
     const payload: PreMatchLobbyState = {
       roomId: room.roomId,
       mode: room.mode,
       teamSize: room.teamSize,
       region: INDONESIA_SERVER_ID,
       maxPlayers: room.maxPlayers,
-      countdownSec: Math.max(0, Math.ceil(room.countdownSec)),
+      countdownSec: room.status === 'launching' ? 0 : liveCountdown,
+      totalCountdownSec: room.totalCountdownSec,
+      serverTime: now,
+      departureAtMs: room.departureAtMs,
       status: room.status,
       players: Array.from(room.players.values()),
       humanCount,
@@ -673,6 +695,7 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
             : `bot_team_${Math.floor(idx / 4) + 1}`;
         const botLevel = Math.max(2, Math.min(35, 4 + ((idx * 3) % 24)));
         const botRp = preRoom.mode === 'Ranked' ? 400 + ((idx * 115) % 1400) : 250 + ((idx * 90) % 900);
+        const dockSlot = getHarborDockSpawnPosition(preRoom.players.size);
         preRoom.players.set(botUid, {
           uid: botUid,
           playerCode: `AI-${String(botSeq).padStart(3, '0')}`,
@@ -686,6 +709,10 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
           pingMs: 12 + (idx % 18),
           isBot: true,
           botDifficulty: preRoom.botDifficulty,
+          dockX: dockSlot.x,
+          dockZ: dockSlot.z,
+          dockYaw: dockSlot.yaw,
+          animState: 'idle',
         });
         added += 1;
       }
@@ -959,6 +986,7 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
   function addPartyToPreMatchRoom(preRoom: PreMatchRoom, party: PartyRoom) {
     preRoom.partyIds.add(party.partyId);
     for (const m of party.members.values()) {
+      const dockSlot = getHarborDockSpawnPosition(preRoom.players.size);
       preRoom.players.set(m.uid, {
         uid: m.uid,
         playerCode: m.playerCode,
@@ -971,6 +999,10 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
         ready: false,
         pingMs: m.pingMs,
         isBot: false,
+        dockX: dockSlot.x,
+        dockZ: dockSlot.z,
+        dockYaw: dockSlot.yaw,
+        animState: 'idle',
       });
       const sess = sessions.get(m.uid);
       if (sess) {
@@ -1130,6 +1162,8 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
             maxPlayers: maxRoomPlayers,
             minPlayersToStart,
             countdownSec: preMatchCountdownSec,
+            totalCountdownSec: preMatchCountdownSec,
+            departureAtMs: now + preMatchCountdownSec * 1000,
             status: 'countdown',
             botDifficulty: anchor.botDifficulty,
             botsEnabled: false,
@@ -1143,6 +1177,7 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
             if (gp) {
               preRoom.partyIds.add(gp.partyId);
               for (const m of gp.members.values()) {
+                const dockSlot = getHarborDockSpawnPosition(preRoom.players.size);
                 preRoom.players.set(m.uid, {
                   uid: m.uid,
                   playerCode: m.playerCode,
@@ -1155,6 +1190,10 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
                   ready: false,
                   pingMs: m.pingMs,
                   isBot: false,
+                  dockX: dockSlot.x,
+                  dockZ: dockSlot.z,
+                  dockYaw: dockSlot.yaw,
+                  animState: 'idle',
                 });
                 const sess = sessions.get(m.uid);
                 if (sess) sess.preMatchRoomId = preRoom.roomId;
@@ -1257,18 +1296,28 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
           broadcastPreMatchState(preRoom);
         }
       }
-      if (!preRoom.botsEnabled && preRoom.players.size < preRoom.minPlayersToStart) continue;
+      if (!preRoom.botsEnabled && preRoom.players.size < preRoom.minPlayersToStart) {
+        // Hold departure anchor while gathering minimum human count
+        preRoom.departureAtMs += Math.round(dtSec * 1000);
+        continue;
+      }
 
       const allReady = Array.from(preRoom.players.values()).every((p) => p.ready || p.isBot);
-      if (allReady && preRoom.countdownSec > preMatchAllReadySec) {
-        preRoom.countdownSec = preMatchAllReadySec;
+      if (
+        allReady &&
+        preMatchAllReadySec < preRoom.totalCountdownSec &&
+        preRoom.departureAtMs - now > preMatchAllReadySec * 1000
+      ) {
+        preRoom.departureAtMs = now + preMatchAllReadySec * 1000;
       }
 
       const prevCeil = Math.ceil(preRoom.countdownSec);
-      preRoom.countdownSec = Math.max(0, preRoom.countdownSec - dtSec);
-      const nextCeil = Math.ceil(preRoom.countdownSec);
+      const remainingSec = Math.max(0, (preRoom.departureAtMs - now) / 1000);
+      preRoom.countdownSec = remainingSec;
+      const nextCeil = Math.ceil(remainingSec);
 
-      if (preRoom.countdownSec <= 0) {
+      if (remainingSec <= 0) {
+        preRoom.countdownSec = 0;
         launchPreMatchToMatch(preRoom);
       } else if (nextCeil !== prevCeil) {
         broadcastPreMatchState(preRoom);
@@ -2608,6 +2657,41 @@ export function createMultiplayerEngine(options: MultiplayerEngineOptions = {}) 
           if (entry) {
             entry.ready = Boolean(payload.ready);
             broadcastPreMatchState(preRoom);
+          }
+          return;
+        }
+
+        if (type === 'prematch:move') {
+          if (!sess.preMatchRoomId) return;
+          const preRoom = preMatchRooms.get(sess.preMatchRoomId);
+          if (!preRoom || preRoom.status === 'launching') return;
+          const entry = preRoom.players.get(sess.uid);
+          if (!entry) return;
+          const reqX = Number(payload.x ?? entry.dockX ?? 0);
+          const reqZ = Number(payload.z ?? entry.dockZ ?? 3.6);
+          const clamped = clampHarborPlayerPosition(reqX, reqZ, 0.45, false);
+          entry.dockX = Number(clamped.x.toFixed(2));
+          entry.dockZ = Number(clamped.z.toFixed(2));
+          entry.dockYaw = Number.isFinite(Number(payload.yaw)) ? Number(Number(payload.yaw).toFixed(3)) : entry.dockYaw ?? Math.PI;
+          entry.animState = typeof payload.animState === 'string' ? payload.animState.slice(0, 16) : 'idle';
+          const movePacket = [
+            {
+              uid: sess.uid,
+              dockX: entry.dockX,
+              dockZ: entry.dockZ,
+              dockYaw: entry.dockYaw,
+              animState: entry.animState,
+            },
+          ];
+          for (const other of preRoom.players.values()) {
+            if (other.uid === sess.uid || other.isBot || isBotUid(other.uid)) continue;
+            const otherSess = sessions.get(other.uid);
+            if (otherSess) {
+              sendJson(otherSess.ws, 'prematch:positions', {
+                roomId: preRoom.roomId,
+                updates: movePacket,
+              });
+            }
           }
           return;
         }

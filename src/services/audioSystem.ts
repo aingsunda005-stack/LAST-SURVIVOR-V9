@@ -467,6 +467,57 @@ class TacticalAudioSystem {
     osc.stop(now + 0.4);
   }
 
+  public playCountdownTick(secRemaining: number) {
+    const vol = this.gainFor('ui') * (secRemaining <= 3 ? 0.24 : 0.14);
+    if (vol <= 0.001) return;
+    this.unlock();
+    if (!this.ctx || !this.tryReserveVoice()) return;
+
+    const now = this.ctx.currentTime;
+    const isFinalThree = secRemaining > 0 && secRemaining <= 3;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    this.attachVoiceRelease(osc);
+    osc.type = isFinalThree ? 'triangle' : 'sine';
+    const baseFreq = isFinalThree ? 880 : 540;
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(isFinalThree ? 1174.66 : 660, now + 0.07);
+    g.gain.setValueAtTime(vol, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (isFinalThree ? 0.16 : 0.09));
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + (isFinalThree ? 0.18 : 0.1));
+  }
+
+  public playShipDepartureHorn() {
+    const vol = this.gainFor('sfx') * 0.34;
+    if (vol <= 0.001) return;
+    this.unlock();
+    if (!this.ctx) return;
+
+    const now = this.ctx.currentTime;
+    // Deep maritime dual-tone ship horn + bright departure signal
+    const hornFreqs = [92.5, 138.59, 185.0];
+    hornFreqs.forEach((freq, i) => {
+      if (!this.ctx || !this.tryReserveVoice()) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      this.attachVoiceRelease(osc);
+      osc.type = i === 0 ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.linearRampToValueAtTime(freq * 0.97, now + 1.15);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(vol * (i === 0 ? 0.55 : 0.38), now + 0.12);
+      g.gain.setValueAtTime(vol * (i === 0 ? 0.5 : 0.34), now + 0.85);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 1.35);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 1.4);
+    });
+  }
+
   public stopMusic() {
     if (this.musicTimer !== null) {
       window.clearInterval(this.musicTimer);

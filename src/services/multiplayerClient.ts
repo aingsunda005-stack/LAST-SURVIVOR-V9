@@ -142,6 +142,7 @@ export interface MultiplayerCallbacks {
   onWorldChat?: (msg: WorldChatMessage) => void;
   onMatchmakingStatus?: (status: MatchmakingStatusPayload) => void;
   onPreMatchState?: (room: PreMatchLobbyState) => void;
+  onPreMatchPositions?: (updates: Array<{ uid: string; dockX: number; dockZ: number; dockYaw: number; animState: string }>) => void;
   onPreMatchCancelled?: (reason: string) => void;
   onMatchAssigned?: (payload: MatchAssignedPayload) => void;
   onMatchRejoin?: (payload: MatchAssignedPayload) => void;
@@ -802,6 +803,11 @@ class MultiplayerClient {
         this.setStatus('MATCH_FOUND');
         this.callbacks.onPreMatchState?.(payload);
         break;
+      case 'prematch:positions':
+        if (Array.isArray(payload?.updates)) {
+          this.callbacks.onPreMatchPositions?.(payload.updates);
+        }
+        break;
       case 'prematch:cancelled':
         this.setStatus('CONNECTED');
         this.callbacks.onPreMatchCancelled?.(payload?.reason || 'Pre-match room dibatalkan.');
@@ -1412,6 +1418,12 @@ class MultiplayerClient {
 
   public setPreMatchReady(ready: boolean) {
     this.send('prematch:ready', { ready });
+  }
+
+  public sendPreMatchMove(x: number, z: number, yaw: number, animState: string) {
+    if (this.isSessionAuthenticated()) {
+      this.send('prematch:move', { x, z, yaw, animState });
+    }
   }
 
   public leavePreMatchLobby() {

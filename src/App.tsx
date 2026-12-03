@@ -7,6 +7,11 @@ import {
 } from './engine/BattleArena3D';
 import { LobbyScene3D, LobbySlotProjection } from './engine/LobbyScene3D';
 import {
+  HarborPreMatchScene3D,
+  HarborRemoteDockState,
+  PreMatchBoardingPhase,
+} from './engine/HarborPreMatchScene3D';
+import {
   BootLoadingScreen,
   BootStartupStage,
   LobbyTransitionScreen,
@@ -107,6 +112,7 @@ import {
   runMapDeploymentPipeline,
   validateBermudaMapIntegrity,
 } from './game/deploymentFlow';
+import { computeServerSyncedCountdown } from './game/preMatchShip';
 
 function buildLocalFlightPath(seed: number): FlightPath {
   const angle = ((seed % 360) * Math.PI) / 180;
@@ -327,6 +333,38 @@ export default function App() {
   screenRef.current = screen;
   const deployLockRef = useRef(false);
   const deployAbortRef = useRef<AbortController | null>(null);
+  const [preMatchBoardingPhase, setPreMatchBoardingPhase] =
+    useState<PreMatchBoardingPhase>('waiting');
+  const [preMatchDisplayCountdown, setPreMatchDisplayCountdown] = useState<number>(20);
+  const [preMatchBarrierNotice, setPreMatchBarrierNotice] = useState<string | null>(null);
+  const preMatchBoardingPhaseRef = useRef<PreMatchBoardingPhase>('waiting');
+  preMatchBoardingPhaseRef.current = preMatchBoardingPhase;
+  const preMatchAnchorRef = useRef<{
+    clientReceivedAtMs: number;
+    lastPlayedSec: number;
+    lastRoomId: string | null;
+    boardingStarted: boolean;
+    voyageFinished: boolean;
+  }>({
+    clientReceivedAtMs: Date.now(),
+    lastPlayedSec: -1,
+    lastRoomId: null,
+    boardingStarted: false,
+    voyageFinished: false,
+  });
+  const harborRemotePositionsRef = useRef<Map<string, HarborRemoteDockState>>(new Map());
+  const harborJoyRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const harborSprintRef = useRef(false);
+  const pendingAssignedDeployRef = useRef<{
+    matchId: string;
+    roomId?: string;
+    mode: GameMode;
+    teamSize: TeamSize;
+    seed: number;
+    flightPath: FlightPath | null;
+    safeZone: SafeZoneState | null;
+  } | null>(null);
+  const preMatchSequenceTimersRef = useRef<number[]>([]);
   const arenaInitResolverRef = useRef<{
     resolve: () => void;
     reject: (err: Error) => void;
@@ -704,10 +742,66 @@ export default function App() {
       onPreMatchState: (room) => {
         matchmakingAckRef.current = true;
         setMatchmakingStatus(null);
+        const now = Date.now();
+        preMatchAnchorRef.current.clientReceivedAtMs = now;
+        if (preMatchAnchorRef.current.lastRoomId !== room.roomId) {
+          preMatchSequenceTimersRef.current.forEach((id) => window.clearTimeout(id));
+          preMatchSequenceTimersRef.current = [];
+          preMatchAnchorRef.current = {
+            clientReceivedAtMs: now,
+            lastPlayedSec: -1,
+            lastRoomId: room.roomId,
+            boardingStarted: false,
+            voyageFinished: false,
+          };
+          pendingAssignedDeployRef.current = null;
+          harborRemotePositionsRef.current.clear();
+          setPreMatchBarrierNotice(null);
+          setPreMatchBoardingPhase('waiting');
+          setPreMatchDisplayCountdown(
+            computeServerSyncedCountdown({
+              departureAtMs: room.departureAtMs,
+              serverTimeMs: room.serverTime,
+              clientAnchorMs: now,
+              fallbackCountdownSec: room.countdownSec,
+              nowMs: now,
+            }).remainingSec
+          );
+        }
+        room.players.forEach((p) => {
+          if (
+            p.uid !== profileRef.current.uid &&
+            typeof p.dockX === 'number' &&
+            typeof p.dockZ === 'number' &&
+            !harborRemotePositionsRef.current.has(p.uid)
+          ) {
+            harborRemotePositionsRef.current.set(p.uid, {
+              x: p.dockX,
+              z: p.dockZ,
+              yaw: p.dockYaw ?? Math.PI,
+              animState: p.animState || 'idle',
+            });
+          }
+        });
         setPreMatchLobby(room);
         setScreen('prematch_lobby');
       },
+      onPreMatchPositions: (updates) => {
+        for (const u of updates) {
+          if (u.uid === profileRef.current.uid) continue;
+          harborRemotePositionsRef.current.set(u.uid, {
+            x: u.dockX,
+            z: u.dockZ,
+            yaw: u.dockYaw,
+            animState: u.animState,
+          });
+        }
+      },
       onPreMatchCancelled: (reason) => {
+        preMatchSequenceTimersRef.current.forEach((id) => window.clearTimeout(id));
+        preMatchSequenceTimersRef.current = [];
+        pendingAssignedDeployRef.current = null;
+        setPreMatchBoardingPhase('waiting');
         setPreMatchLobby(null);
         setAuthNotice(reason);
         setScreen('lobby');
@@ -748,7 +842,6 @@ export default function App() {
         const resolvedRoomId = payload.roomId || payload.matchId;
         setLocalTeamId(payload.partyId || 'PTY-SOLO');
         setRejoinState(null);
-        setPreMatchLobby(null);
         setMatchmakingStatus(null);
         setActiveMatchId(payload.matchId);
         setActiveRoomId(resolvedRoomId);
@@ -756,7 +849,8 @@ export default function App() {
         setTeamSize(payload.teamSize);
         setMatchSeed(payload.seed);
         setFlightPath(resolvedFlight);
-        void beginMatchLoadingSequence({
+
+        const nextDeployCtx = {
           matchId: payload.matchId,
           roomId: resolvedRoomId,
           mode: resolvedMode,
@@ -764,7 +858,23 @@ export default function App() {
           seed: payload.seed,
           flightPath: resolvedFlight,
           safeZone: payload.safeZone || null,
-        });
+        };
+
+        if (screenRef.current === 'prematch_lobby') {
+          pendingAssignedDeployRef.current = nextDeployCtx;
+          if (preMatchAnchorRef.current.voyageFinished) {
+            pendingAssignedDeployRef.current = null;
+            setPreMatchLobby(null);
+            setPreMatchBoardingPhase('waiting');
+            void beginMatchLoadingSequence(nextDeployCtx);
+          } else {
+            triggerShipBoardingSequence();
+          }
+          return;
+        }
+
+        setPreMatchLobby(null);
+        void beginMatchLoadingSequence(nextDeployCtx);
       },
       onMatchRejoin: (payload) => {
         matchAssignedRef.current = true;
@@ -1087,13 +1197,83 @@ export default function App() {
     };
   }, [screen, mode, teamSize, matchmakingAttemptId]);
 
-  // Pre-Match launch watchdog: prevents hanging at 0s if countdown ends while packet is delayed
+  const triggerShipBoardingSequence = () => {
+    if (preMatchAnchorRef.current.boardingStarted) return;
+    preMatchAnchorRef.current.boardingStarted = true;
+    preMatchAnchorRef.current.voyageFinished = false;
+    setPreMatchBarrierNotice(null);
+    setPreMatchDisplayCountdown(0);
+    setPreMatchBoardingPhase('departure');
+    audioSys.playShipDepartureHorn();
+
+    const tBoard = window.setTimeout(() => {
+      if (screenRef.current !== 'prematch_lobby') return;
+      setPreMatchBoardingPhase('boarding');
+    }, 700);
+
+    const tDepart = window.setTimeout(() => {
+      if (screenRef.current !== 'prematch_lobby') return;
+      setPreMatchBoardingPhase('departing');
+      audioSys.playShipDepartureHorn();
+    }, 2550);
+
+    const tLaunch = window.setTimeout(() => {
+      preMatchAnchorRef.current.voyageFinished = true;
+      if (screenRef.current !== 'prematch_lobby') return;
+      const pendingCtx = pendingAssignedDeployRef.current;
+      if (pendingCtx) {
+        pendingAssignedDeployRef.current = null;
+        setPreMatchLobby(null);
+        setPreMatchBoardingPhase('waiting');
+        void beginMatchLoadingSequence(pendingCtx);
+      } else {
+        multiplayer.requestPreMatchSync();
+      }
+    }, 5250);
+
+    preMatchSequenceTimersRef.current = [tBoard, tDepart, tLaunch];
+  };
+
+  // Server-synced 20s Pre-Match Countdown Clock (prevents per-frame resets; syncs late joiners)
+  useEffect(() => {
+    if (screen !== 'prematch_lobby' || !preMatchLobby) return;
+    const syncTick = () => {
+      if (preMatchAnchorRef.current.boardingStarted) return;
+      const res = computeServerSyncedCountdown({
+        departureAtMs: preMatchLobby.departureAtMs,
+        serverTimeMs: preMatchLobby.serverTime,
+        clientAnchorMs: preMatchAnchorRef.current.clientReceivedAtMs,
+        fallbackCountdownSec: preMatchLobby.countdownSec,
+      });
+      setPreMatchDisplayCountdown(res.remainingSec);
+      if (res.remainingSec !== preMatchAnchorRef.current.lastPlayedSec) {
+        preMatchAnchorRef.current.lastPlayedSec = res.remainingSec;
+        if (res.remainingSec > 0) {
+          audioSys.playCountdownTick(res.remainingSec);
+        }
+      }
+      if (res.isDeparture && preMatchBoardingPhaseRef.current === 'waiting') {
+        triggerShipBoardingSequence();
+      }
+    };
+    syncTick();
+    const timer = window.setInterval(syncTick, 180);
+    return () => window.clearInterval(timer);
+  }, [
+    screen,
+    preMatchLobby?.roomId,
+    preMatchLobby?.departureAtMs,
+    preMatchLobby?.serverTime,
+    preMatchLobby?.countdownSec,
+  ]);
+
+  // Pre-Match launch watchdog: prevents hanging after ship voyage finishes if match:assigned was delayed
   useEffect(() => {
     if (screen !== 'prematch_lobby' || !preMatchLobby) {
       setPreMatchLaunchError(null);
       return;
     }
-    if (preMatchLobby.countdownSec > 0 && preMatchLobby.status !== 'launching') {
+    if (preMatchDisplayCountdown > 0 && preMatchLobby.status !== 'launching') {
       setPreMatchLaunchError(null);
       return;
     }
@@ -1101,19 +1281,19 @@ export default function App() {
       if (!matchAssignedRef.current) {
         multiplayer.requestPreMatchSync();
       }
-    }, 2500);
+    }, 4500);
     const failTimer = window.setTimeout(() => {
       if (!matchAssignedRef.current) {
         setPreMatchLaunchError(
           'Server belum mengirimkan penugasan room Bermuda. Klik Sinkronkan Ulang atau Keluar Lobby.'
         );
       }
-    }, 8000);
+    }, 10_500);
     return () => {
       window.clearTimeout(syncTimer);
       window.clearTimeout(failTimer);
     };
-  }, [screen, preMatchLobby?.countdownSec, preMatchLobby?.status, preMatchLobby?.roomId]);
+  }, [screen, preMatchDisplayCountdown, preMatchLobby?.status, preMatchLobby?.roomId]);
 
   const beginMatchLoadingSequence = async (ctxOverride?: {
     matchId: string;
@@ -1699,8 +1879,11 @@ export default function App() {
         />
       )}
 
-      {/* 3. Persistent 3D Sakura Lobby Stage */}
-      {isInLobbyFamily && screen !== 'lucky_royale' && screen !== 'cloud_download' && (
+      {/* 3. Persistent 3D Sakura Lobby Stage (not rendered during Harbor Pre-Match Lobby) */}
+      {isInLobbyFamily &&
+        screen !== 'prematch_lobby' &&
+        screen !== 'lucky_royale' &&
+        screen !== 'cloud_download' && (
         <LobbyScene3D
           equipped={profile.equipped}
           partyMembers={lobbyStageMembers}
@@ -1715,8 +1898,37 @@ export default function App() {
         />
       )}
 
+      {/* 3b. Harbor Pre-Match 3D Lobby & Ship Boarding */}
+      {screen === 'prematch_lobby' && preMatchLobby && (
+        <HarborPreMatchScene3D
+          room={preMatchLobby}
+          localUid={profile.uid}
+          equipped={profile.equipped}
+          settings={profile.settings}
+          boardingPhase={preMatchBoardingPhase}
+          remotePositionsRef={harborRemotePositionsRef}
+          moveJoyRef={harborJoyRef}
+          sprintRef={harborSprintRef}
+          onLocalMove={(x, z, yaw, animState) => {
+            multiplayer.sendPreMatchMove(x, z, yaw, animState);
+          }}
+          onBarrierBlocked={() => {
+            setPreMatchBarrierNotice(
+              'Kapal belum berangkat — tunggu countdown selesai sebelum naik ke kapal!'
+            );
+            window.setTimeout(() => {
+              setPreMatchBarrierNotice((cur) =>
+                cur === 'Kapal belum berangkat — tunggu countdown selesai sebelum naik ke kapal!'
+                  ? null
+                  : cur
+              );
+            }, 2400);
+          }}
+        />
+      )}
+
       {/* Auth / Upgrade Notice Toast */}
-      {authNotice && isInLobbyFamily && (
+      {authNotice && isInLobbyFamily && screen !== 'prematch_lobby' && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 bg-[#150d26] border border-pink-400 px-4 py-2 text-xs text-pink-100 flex items-center gap-3 shadow-lg">
           <span>{authNotice}</span>
           <button
@@ -2182,13 +2394,23 @@ export default function App() {
         <PreMatchLobbyModal
           room={preMatchLobby}
           localUid={profile.uid}
+          displayCountdownSec={preMatchDisplayCountdown}
+          boardingPhase={preMatchBoardingPhase}
+          barrierNotice={preMatchBarrierNotice}
           launchError={preMatchLaunchError}
+          moveJoyRef={harborJoyRef}
+          sprintRef={harborSprintRef}
           onRetrySync={() => {
             setPreMatchLaunchError(null);
             multiplayer.requestPreMatchSync();
           }}
           onToggleReady={(ready) => multiplayer.setPreMatchReady(ready)}
           onLeave={() => {
+            preMatchSequenceTimersRef.current.forEach((id) => window.clearTimeout(id));
+            preMatchSequenceTimersRef.current = [];
+            pendingAssignedDeployRef.current = null;
+            setPreMatchBoardingPhase('waiting');
+            setPreMatchBarrierNotice(null);
             setPreMatchLaunchError(null);
             multiplayer.leavePreMatchLobby();
             setPreMatchLobby(null);

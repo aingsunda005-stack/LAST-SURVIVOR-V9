@@ -749,4 +749,110 @@ test('Unauthenticated match:find returns explicit AUTH_PENDING error and deploy 
   }
 });
 
+test('Default Pre-Match Lobby runs 20s server-synced countdown, syncs late joiners, and clamps dock barrier moves', async () => {
+  // Start server with default pre-match timing (20s) by overriding startTestServer defaults via raw createMultiplayerEngine
+  const server = http.createServer();
+  const wss = new WebSocketServer({ server, path: '/ws' });
+  const engine = createMultiplayerEngine({
+    minPlayersToStart: 2,
+    enableBotAutoFill: false,
+    tickRateHz: 20,
+  });
+  engine.attachToWss(wss);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const url = `ws://127.0.0.1:${addr.port}/ws`;
+
+  const p1 = await TestWsClient.connect(url);
+  const p2 = await TestWsClient.connect(url);
+  const late = await TestWsClient.connect(url);
+
+  try {
+    for (const [client, uid, name] of [
+      [p1, 'harbor_p1', 'HarborOne'],
+      [p2, 'harbor_p2', 'HarborTwo'],
+    ] as const) {
+      client.send('auth:hello', {
+        uid,
+        playerCode: `LS-${uid}`,
+        nickname: name,
+        level: 6,
+        rankPoints: 310,
+        region: 'ID',
+        pingMs: 20,
+      });
+      await client.waitFor((m) => m.type === 'auth:welcome');
+      client.send('match:find', { mode: 'Classic', teamSize: 'Solo', region: 'ID' });
+    }
+
+    const s1 = await p1.waitFor(
+      (m) => m.type === 'prematch:state' && (m.payload as PreMatchLobbyState).players.length === 2,
+      4000
+    );
+    const st1 = s1.payload as PreMatchLobbyState;
+    assert.equal(st1.totalCountdownSec, 20);
+    assert.ok(st1.countdownSec >= 18 && st1.countdownSec <= 20);
+    assert.equal(typeof st1.departureAtMs, 'number');
+    assert.equal(typeof st1.serverTime, 'number');
+
+    // Marking Ready must NOT shortcut the 20-second harbor departure countdown
+    p1.send('prematch:ready', { ready: true });
+    p2.send('prematch:ready', { ready: true });
+    const afterReady = await p1.waitFor(
+      (m) =>
+        m.type === 'prematch:state' &&
+        (m.payload as PreMatchLobbyState).players.every((pl) => pl.ready),
+      4000,
+      false
+    );
+    assert.ok(
+      (afterReady.payload as PreMatchLobbyState).countdownSec >= 15,
+      'Ready must not fast-skip the 20s ship departure countdown'
+    );
+
+    // Player 1 tries walking into ship (z=-20) before countdown expires -> server clamps & broadcasts valid dock Z >= -4.8
+    p1.send('prematch:move', { x: 1.5, z: -20, yaw: 3.14, animState: 'run' });
+    const posBroadcast = await p2.waitFor(
+      (m) => m.type === 'prematch:positions' && Array.isArray(m.payload.updates),
+      3000,
+      false
+    );
+    const movedP1 = posBroadcast.payload.updates.find((entry: any) => entry.uid === 'harbor_p1');
+    assert.ok(movedP1);
+    assert.ok(movedP1.dockZ >= -4.85, 'Server must prevent pre-match movement past ship boarding barrier');
+
+    // Late joiner enters ~1.2s later and inherits the exact same roomId & running departureAtMs
+    await new Promise((r) => setTimeout(r, 1200));
+    late.send('auth:hello', {
+      uid: 'harbor_late',
+      playerCode: 'LS-LATE',
+      nickname: 'HarborLate',
+      level: 5,
+      rankPoints: 290,
+      region: 'ID',
+      pingMs: 24,
+    });
+    await late.waitFor((m) => m.type === 'auth:welcome');
+    late.send('match:find', { mode: 'Classic', teamSize: 'Solo', region: 'ID' });
+
+    const sLate = await late.waitFor(
+      (m) => m.type === 'prematch:state' && (m.payload as PreMatchLobbyState).players.length === 3,
+      4000
+    );
+    const stLate = sLate.payload as PreMatchLobbyState;
+    assert.equal(stLate.roomId, st1.roomId);
+    assert.equal(stLate.departureAtMs, st1.departureAtMs);
+    assert.ok(stLate.countdownSec <= 19, 'Late joiner must join running countdown, not reset to 20s');
+  } finally {
+    p1.close();
+    p2.close();
+    late.close();
+    engine.dispose();
+    wss.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+
 

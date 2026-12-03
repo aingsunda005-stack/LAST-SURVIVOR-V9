@@ -5,6 +5,16 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+env:
+  GRADLE_OPTS: >-
+    -Dorg.gradle.daemon=false
+    -Dorg.gradle.parallel=false
+    -Dorg.gradle.workers.max=2
+    -Dhttp.keepAlive=true
+    -Dhttp.maxConnections=2
+    -Dorg.gradle.internal.http.connectionTimeout=60000
+    -Dorg.gradle.internal.http.socketTimeout=60000
+
 jobs:
   export-android:
     runs-on: ubuntu-latest
@@ -36,9 +46,19 @@ jobs:
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
+      - name: Restore Gradle Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('LastSurvivor/Android/**/*.gradle*', 'LastSurvivor/export_presets.cfg', '.github/workflows/android-apk.yml') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+
       # Install Godot's Android Gradle build template (android_source.zip -> LastSurvivor/android/build)
-      # and run Godot headless resource import before exporting.
-      - name: Install Godot Android Build Template & Import Project
+      # and apply Maven Central mirrors + worker throttling to prevent HTTP 429 Too Many Requests.
+      - name: Install Godot Android Build Template & Configure Gradle Mirrors
         working-directory: LastSurvivor
         run: |
           TEMPLATE_ZIP=$(find "$HOME/.local/share/godot/export_templates" -name "android_source.zip" | head -n 1)
@@ -53,6 +73,80 @@ jobs:
           unzip -q -o "$TEMPLATE_ZIP" -d android/build
           printf "%s" "$TEMPLATE_VERSION" > android/.build_version
           touch android/.gdignore
+
+          # Global Gradle init script: reorder repositories so Google Maven and Google Maven Central Mirror
+          # come BEFORE repo.maven.apache.org and plugins.gradle.org while preserving Godot's local/AAR repos.
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/00-maven-mirrors.gradle" <<'EOF'
+          def configureRepos = { handler ->
+              def hadRepos = !handler.isEmpty()
+              def preserved = handler.collect { it }
+              handler.clear()
+              handler.google()
+              handler.maven {
+                  name = 'GoogleMavenCentralMirror'
+                  url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+              }
+              handler.mavenCentral()
+              handler.maven {
+                  name = 'MavenRepo1Fallback'
+                  url = uri('https://repo1.maven.org/maven2/')
+              }
+              handler.gradlePluginPortal()
+              if (hadRepos) {
+                  preserved.each { repo ->
+                      if (!handler.any { it.name == repo.name }) {
+                          handler.add(repo)
+                      }
+                  }
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              configureRepos(settings.pluginManagement.repositories)
+              configureRepos(settings.dependencyResolutionManagement.repositories)
+          }
+
+          gradle.allprojects { proj ->
+              configureRepos(proj.buildscript.repositories)
+              proj.afterEvaluate {
+                  try {
+                      if (!proj.repositories.isEmpty()) {
+                          configureRepos(proj.repositories)
+                      }
+                  } catch (Throwable ignored) {
+                      // Safe fallback if FAIL_ON_PROJECT_REPOS is active; settings repositories are already configured.
+                  }
+              }
+          }
+          EOF
+
+          # Ensure generated Godot android/build/gradle.properties throttles workers & HTTP connections
+          if [ -f android/build/gradle.properties ]; then
+            cat >> android/build/gradle.properties <<'EOF'
+
+          # Added by Last Survivor CI to avoid HTTP 429 rate-limits on Maven Central
+          org.gradle.parallel=false
+          org.gradle.workers.max=2
+          org.gradle.daemon=false
+          org.gradle.caching=true
+          systemProp.http.keepAlive=true
+          systemProp.http.maxConnections=2
+          systemProp.org.gradle.internal.http.connectionTimeout=60000
+          systemProp.org.gradle.internal.http.socketTimeout=60000
+          EOF
+          fi
+
+          # Explicitly retain jsr305:3.0.2 dependency in Godot template build.gradle
+          if [ -f android/build/build.gradle ]; then
+            cat >> android/build/build.gradle <<'EOF'
+
+          dependencies {
+              implementation 'com.google.code.findbugs:jsr305:3.0.2'
+          }
+          EOF
+          fi
+
           godot --headless --path . --import
 
       # Configure Godot EditorSettings AFTER --import so ANDROID_HOME and JAVA_HOME are wired for Gradle exports.
@@ -66,6 +160,24 @@ jobs:
           export/android/android_sdk_path = "$ANDROID_HOME"
           export/android/java_sdk_path = "$JAVA_HOME"
           EOF
+
+      - name: Download Dependencies
+        working-directory: LastSurvivor/android/build
+        run: |
+          chmod +x gradlew
+          ATTEMPT=1
+          MAX_ATTEMPTS=4
+          BACKOFF=15
+          until ./gradlew --no-daemon --max-workers=2 androidDependencies preDebugBuild preReleaseBuild; do
+            if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+              echo "ERROR: Gradle dependency download failed after $MAX_ATTEMPTS attempts"
+              exit 1
+            fi
+            echo "Gradle dependency download failed (attempt $ATTEMPT/$MAX_ATTEMPTS); retrying in ${BACKOFF}s..."
+            sleep "$BACKOFF"
+            ATTEMPT=$((ATTEMPT + 1))
+            BACKOFF=$((BACKOFF * 2))
+          done
 
       - name: Prepare Signing Keystores (CI Build)
         run: |
@@ -89,7 +201,16 @@ jobs:
           GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
           GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
         run: |
-          godot --headless --path . --export-debug "Android Debug" build/game-debug.apk
+          for attempt in 1 2 3; do
+            if godot --headless --path . --export-debug "Android Debug" build/game-debug.apk; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Export Android Debug APK failed on attempt $attempt; retrying in 15s..."
+            sleep 15
+          done
 
       - name: Export Android Release APK
         working-directory: LastSurvivor
@@ -101,7 +222,16 @@ jobs:
           LAST_SURVIVOR_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS || 'android' }}
           LAST_SURVIVOR_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'androiddebugkey' }}
         run: |
-          godot --headless --path . --export-release "Android Release" build/game-release.apk
+          for attempt in 1 2 3; do
+            if godot --headless --path . --export-release "Android Release" build/game-release.apk; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Export Android Release APK failed on attempt $attempt; retrying in 15s..."
+            sleep 15
+          done
 
       - name: Verify APK Package
         run: |
@@ -118,5 +248,3 @@ jobs:
             LastSurvivor/build/game-debug.apk
             LastSurvivor/build/game-release.apk
           if-no-files-found: error
-
-          

@@ -745,6 +745,10 @@ export interface PreMatchPlayerEntry {
   pingMs: number;
   isBot?: boolean;
   botDifficulty?: BotDifficulty;
+  dockX?: number;
+  dockZ?: number;
+  dockYaw?: number;
+  animState?: string;
 }
 
 export interface PreMatchLobbyState {
@@ -754,6 +758,9 @@ export interface PreMatchLobbyState {
   region: ServerRegion;
   maxPlayers: number;
   countdownSec: number;
+  totalCountdownSec?: number;
+  serverTime?: number;
+  departureAtMs?: number;
   players: PreMatchPlayerEntry[];
   status: 'gathering' | 'countdown' | 'launching';
   humanCount?: number;

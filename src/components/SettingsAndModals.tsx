@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowLeft, Bot, Check, Cpu, Gauge, Globe, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Signal, SlidersHorizontal, Smartphone, Sparkles, Users, Wifi, WifiOff, Zap } from 'lucide-react';
+import { Activity, Anchor, ArrowLeft, Bot, Check, Cpu, Gauge, Globe, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Signal, SlidersHorizontal, Smartphone, Sparkles, Users, Wifi, WifiOff, Zap } from 'lucide-react';
 import { DEFAULT_HUD_LAYOUT, HUD_ICON_PATHS, HUD_PRESETS } from '../game/catalog';
 import { resolveResponsiveHudLayout } from '../game/hudResponsive';
 import {
@@ -1615,113 +1615,191 @@ export const MatchmakingModal: React.FC<{
 export const PreMatchLobbyModal: React.FC<{
   room: PreMatchLobbyState;
   localUid: string;
+  displayCountdownSec: number;
+  boardingPhase: 'waiting' | 'departure' | 'boarding' | 'departing';
+  barrierNotice?: string | null;
   launchError?: string | null;
+  moveJoyRef?: React.MutableRefObject<{ x: number; y: number }>;
+  sprintRef?: React.MutableRefObject<boolean>;
   onRetrySync?: () => void;
   onToggleReady: (ready: boolean) => void;
   onLeave: () => void;
-}> = ({ room, localUid, launchError, onRetrySync, onToggleReady, onLeave }) => {
+}> = ({
+  room,
+  localUid,
+  displayCountdownSec,
+  boardingPhase,
+  barrierNotice,
+  launchError,
+  moveJoyRef,
+  sprintRef,
+  onRetrySync,
+  onToggleReady,
+  onLeave,
+}) => {
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const [sprinting, setSprinting] = useState(false);
+  const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
+  const joyPointerIdRef = useRef<number | null>(null);
+  const joyOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
   const localPlayer = room.players.find((p) => p.uid === localUid);
-  const readyCount = room.players.filter((p) => p.ready).length;
   const humanCount = room.humanCount ?? room.players.filter((p) => !p.isBot).length;
   const botCount = room.botCount ?? room.players.filter((p) => p.isBot).length;
+  const isFinalCountdown = displayCountdownSec > 0 && displayCountdownSec <= 3;
+
+  const updateJoystick = (clientX: number, clientY: number) => {
+    const maxR = 40;
+    const dx = clientX - joyOriginRef.current.x;
+    const dy = clientY - joyOriginRef.current.y;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(maxR, dist);
+    const angle = Math.atan2(dy, dx);
+    const kx = Math.cos(angle) * clamped;
+    const ky = Math.sin(angle) * clamped;
+    setKnobOffset({ x: kx, y: ky });
+    if (moveJoyRef) {
+      moveJoyRef.current = {
+        x: Number((kx / maxR).toFixed(3)),
+        y: Number((ky / maxR).toFixed(3)),
+      };
+    }
+  };
+
+  const resetJoystick = () => {
+    joyPointerIdRef.current = null;
+    setKnobOffset({ x: 0, y: 0 });
+    if (moveJoyRef) {
+      moveJoyRef.current = { x: 0, y: 0 };
+    }
+  };
+
+  // Once the ship is departing out to sea, keep screen clean for the voyage animation
+  if (boardingPhase === 'departing') {
+    return (
+      <div
+        data-testid="prematch-lobby-overlay"
+        className="fixed inset-0 z-30 pointer-events-none flex flex-col items-center justify-start p-4 sm:p-6"
+      >
+        <div className="bg-[#0e1522]/90 border border-amber-400 px-6 py-3 shadow-2xl text-center">
+          <p className="text-[11px] font-bold tracking-[0.22em] text-amber-400 uppercase flex items-center justify-center gap-2">
+            <Anchor className="w-4 h-4" />
+            KAPAL MENUJU BERMUDA
+          </p>
+          <p className="font-display text-xl sm:text-2xl font-extrabold text-white tracking-wider mt-0.5">
+            MENINGGALKAN PELABUHAN...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
       data-testid="prematch-lobby-overlay"
-      className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between p-4 sm:p-6"
+      className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between p-3 sm:p-5"
     >
-      {/* Top Banner */}
-      <div className="mx-auto w-full max-w-2xl bg-[#0e1522]/92 border border-amber-400 px-4 py-3 pointer-events-auto shadow-2xl space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="text-[10px] font-bold tracking-widest text-amber-400 uppercase">
-              PRE-MATCH LOBBY · {room.mode} ({room.teamSize}) · {INDONESIA_SERVER_LABEL} · ROOM {room.roomId}
-            </p>
-            <h3 className="font-display text-lg sm:text-xl font-bold text-white flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5">
-                <Users className="w-4 h-4 text-emerald-400" />
-                Pemain: {humanCount}
-              </span>
-              <span
-                data-testid="prematch-bot-summary"
-                className="inline-flex items-center gap-1 text-amber-300 text-sm"
-              >
-                <Bot className="w-4 h-4" />
-                AI Bot: {botCount}
-              </span>
-              <span className="text-xs text-slate-300 font-mono-tabular">
-                ({room.players.length}/{room.maxPlayers} · Siap {readyCount}/{room.players.length})
-              </span>
-            </h3>
-          </div>
-          <div className="text-right">
-            <span className="text-[10px] text-slate-400 block">STARTING IN</span>
-            <span
-              data-testid="prematch-countdown"
-              className="font-mono-tabular text-2xl font-extrabold text-amber-400"
-            >
-              {room.countdownSec}s
-            </span>
-          </div>
-        </div>
-
-        {room.mode === 'Ranked' && room.rankedRuleNotice && (
-          <div
-            data-testid="prematch-ranked-notice"
-            className="bg-amber-950/50 border border-amber-500/50 px-3 py-1.5 text-[11px] text-amber-200 flex items-center gap-2"
-          >
-            <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span>{room.rankedRuleNotice}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Bottom Roster & Ready Controls */}
-      <div className="mx-auto w-full max-w-3xl bg-[#0e1522]/94 border border-slate-700 p-4 pointer-events-auto space-y-3 shadow-2xl">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto ls-scroll">
-          {room.players.map((p) => (
-            <div
-              key={p.uid}
-              className={`flex items-center justify-between px-3 py-2 border text-xs ${
-                p.uid === localUid
-                  ? 'bg-slate-900 border-amber-400/70'
-                  : 'bg-slate-950 border-slate-800'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="font-bold text-white truncate">{p.nickname}</span>
-                  {p.isBot && (
-                    <span
-                      data-testid="prematch-bot-badge"
-                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-amber-500/20 border border-amber-400/60 text-amber-300 text-[9px] font-bold shrink-0"
-                    >
-                      <Bot className="w-2.5 h-2.5" /> AI BOT · {p.botDifficulty || 'Easy'}
-                    </span>
-                  )}
-                  <span className="text-[10px] text-amber-300 font-mono-tabular">Lv.{p.level}</span>
-                  <span className="text-[10px] text-sky-300">{p.rankTier}</span>
-                </div>
-                <span className="text-[10px] text-slate-400 font-mono-tabular">
-                  {p.playerCode} · {p.isBot ? 'AI Unit' : `${p.pingMs}ms`}
+      {/* Top Pre-Match Harbor Departure HUD */}
+      <div className="mx-auto w-full max-w-2xl flex flex-col items-center gap-2">
+        <div
+          data-prematch-interactive="true"
+          className="w-full bg-[#0b1322]/90 border border-amber-400/90 px-4 py-2.5 sm:px-5 sm:py-3 pointer-events-auto shadow-2xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Anchor className="w-4 h-4 text-amber-400 shrink-0" />
+                <span
+                  data-testid="prematch-lobby-title"
+                  className="font-display text-xs sm:text-sm font-extrabold tracking-[0.18em] text-amber-300 uppercase"
+                >
+                  PRE-MATCH LOBBY
+                </span>
+                <span className="text-[10px] font-mono-tabular text-sky-300 border border-sky-400/40 bg-sky-950/60 px-1.5 py-0.5">
+                  {room.mode} · {room.teamSize} · {INDONESIA_SERVER_NODE}
                 </span>
               </div>
-              <span
-                className={`px-2 py-0.5 text-[10px] font-bold flex items-center gap-1 shrink-0 ${
-                  p.ready
-                    ? 'bg-emerald-500/20 border border-emerald-400 text-emerald-300'
-                    : 'bg-slate-800 border border-slate-600 text-slate-300'
-                }`}
-              >
-                {p.ready && <Check className="w-3 h-3" />}
-                {p.ready ? 'READY' : 'WAIT'}
-              </span>
+              <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-200">
+                <span data-testid="prematch-player-count" className="inline-flex items-center gap-1 font-bold text-white">
+                  <Users className="w-3.5 h-3.5 text-emerald-400" />
+                  Pemain: {humanCount}
+                </span>
+                <span data-testid="prematch-bot-summary" className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                  <Bot className="w-3.5 h-3.5" />
+                  AI Bot: {botCount}
+                </span>
+                <span className="font-mono-tabular text-[11px] text-slate-300">
+                  Total {room.players.length}/{room.maxPlayers} · Room {room.roomId}
+                </span>
+              </div>
             </div>
-          ))}
+
+            <div className="text-right shrink-0 min-w-[140px]">
+              <span className="text-[10px] font-bold tracking-[0.16em] text-slate-300 block uppercase">
+                SHIP DEPARTURE IN:
+              </span>
+              {boardingPhase === 'boarding' ? (
+                <div
+                  data-testid="prematch-boarding-banner"
+                  className="font-display text-lg sm:text-xl font-black tracking-wider text-emerald-300 animate-pulse"
+                >
+                  BOARDING SHIP
+                </div>
+              ) : boardingPhase === 'departure' || displayCountdownSec <= 0 ? (
+                <div
+                  data-testid="prematch-departure-banner"
+                  className="font-display text-xl sm:text-2xl font-black tracking-wider text-amber-300 animate-bounce"
+                >
+                  DEPARTURE!
+                </div>
+              ) : (
+                <div
+                  key={displayCountdownSec}
+                  data-testid="prematch-countdown"
+                  className={`font-mono-tabular text-2xl sm:text-3xl font-black leading-none mt-0.5 transition-transform duration-150 scale-105 ${
+                    isFinalCountdown ? 'text-rose-400' : 'text-amber-400'
+                  }`}
+                >
+                  {displayCountdownSec}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {room.mode === 'Ranked' && room.rankedRuleNotice && (
+            <div
+              data-testid="prematch-ranked-notice"
+              className="mt-2 bg-amber-950/60 border border-amber-500/45 px-2.5 py-1 text-[10px] sm:text-[11px] text-amber-200 flex items-center gap-2"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">{room.rankedRuleNotice}</span>
+            </div>
+          )}
         </div>
 
+        {/* Center-Top Status Banner for Boarding / Barrier */}
+        {boardingPhase === 'boarding' && (
+          <div className="bg-emerald-950/90 border border-emerald-400 px-5 py-2 text-center shadow-xl">
+            <p className="font-display text-sm sm:text-base font-extrabold tracking-[0.2em] text-emerald-200">
+              BOARDING SHIP — NAIK KE DALAM KAPAL
+            </p>
+          </div>
+        )}
+
+        {barrierNotice && boardingPhase === 'waiting' && (
+          <div
+            data-testid="prematch-barrier-notice"
+            className="bg-rose-950/90 border border-rose-400 px-4 py-1.5 text-xs font-semibold text-rose-100 shadow-lg"
+          >
+            {barrierNotice}
+          </div>
+        )}
+
         {launchError && (
-          <div className="bg-red-950/65 border border-red-500/70 px-3 py-2 text-xs text-red-200 flex flex-wrap items-center justify-between gap-2">
+          <div
+            data-prematch-interactive="true"
+            className="w-full bg-red-950/90 border border-red-500/80 px-3 py-2 text-xs text-red-100 flex flex-wrap items-center justify-between gap-2 pointer-events-auto shadow-xl"
+          >
             <span>{launchError}</span>
             {onRetrySync && (
               <button
@@ -1734,27 +1812,160 @@ export const PreMatchLobbyModal: React.FC<{
             )}
           </div>
         )}
+      </div>
 
-        <div className="flex items-center justify-between gap-3">
+      {/* Collapsible Roster Drawer */}
+      {rosterOpen && (
+        <div
+          data-prematch-interactive="true"
+          className="mx-auto w-full max-w-xl bg-[#0b1322]/95 border border-slate-700 p-3 pointer-events-auto shadow-2xl"
+        >
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-bold text-amber-300 tracking-wider uppercase">
+              Penumpang Dermaga ({room.players.length}/{room.maxPlayers})
+            </span>
+            <button
+              type="button"
+              onClick={() => setRosterOpen(false)}
+              className="text-xs text-slate-400 hover:text-white px-2 py-0.5 bg-slate-800"
+            >
+              Tutup
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto ls-scroll">
+            {room.players.map((p) => (
+              <div
+                key={p.uid}
+                className={`flex items-center justify-between px-2.5 py-1.5 border text-[11px] ${
+                  p.uid === localUid
+                    ? 'bg-slate-900 border-amber-400/70'
+                    : 'bg-slate-950 border-slate-800'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold text-white truncate">{p.nickname}</span>
+                    {p.isBot && (
+                      <span
+                        data-testid="prematch-bot-badge"
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 bg-amber-500/20 border border-amber-400/60 text-amber-300 text-[9px] font-bold shrink-0"
+                      >
+                        <Bot className="w-2.5 h-2.5" /> BOT
+                      </span>
+                    )}
+                    <span className="text-[10px] text-amber-300 font-mono-tabular">Lv.{p.level}</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 font-mono-tabular">
+                    {p.playerCode} · {p.isBot ? 'AI Unit' : `${p.pingMs}ms`}
+                  </span>
+                </div>
+                <span
+                  className={`px-1.5 py-0.5 text-[9px] font-bold flex items-center gap-1 shrink-0 ${
+                    p.ready
+                      ? 'bg-emerald-500/20 border border-emerald-400 text-emerald-300'
+                      : 'bg-slate-800 border border-slate-600 text-slate-300'
+                  }`}
+                >
+                  {p.ready && <Check className="w-2.5 h-2.5" />}
+                  {p.ready ? 'READY' : 'DOCK'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Dock Controls: Virtual Joystick (Left) + Action Bar (Center/Right) */}
+      <div className="w-full flex items-end justify-between gap-3">
+        {/* Virtual Pier Walk Joystick for Touch & Mouse */}
+        {boardingPhase === 'waiting' ? (
+          <div
+            data-prematch-interactive="true"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              joyPointerIdRef.current = e.pointerId;
+              const rect = e.currentTarget.getBoundingClientRect();
+              joyOriginRef.current = {
+                x: rect.left + rect.width / 2,
+                y: rect.top + rect.height / 2,
+              };
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              updateJoystick(e.clientX, e.clientY);
+            }}
+            onPointerMove={(e) => {
+              if (joyPointerIdRef.current !== e.pointerId) return;
+              updateJoystick(e.clientX, e.clientY);
+            }}
+            onPointerUp={(e) => {
+              if (joyPointerIdRef.current === e.pointerId) {
+                resetJoystick();
+              }
+            }}
+            onPointerCancel={resetJoystick}
+            className="pointer-events-auto relative w-24 h-24 rounded-full bg-slate-950/65 border-2 border-amber-400/55 flex items-center justify-center touch-none select-none shrink-0"
+          >
+            <div className="w-10 h-10 rounded-full bg-amber-400/80 border border-white/60 shadow-lg" style={{ transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)` }} />
+            <span className="absolute -bottom-5 text-[9px] font-bold text-slate-200 tracking-wider uppercase whitespace-nowrap">
+              GERAK / WASD
+            </span>
+          </div>
+        ) : (
+          <div />
+        )}
+
+        <div
+          data-prematch-interactive="true"
+          className="pointer-events-auto bg-[#0b1322]/90 border border-slate-700 px-3 py-2 flex flex-wrap items-center gap-2 shadow-xl"
+        >
+          {boardingPhase === 'waiting' && (
+            <span className="hidden md:inline text-[11px] text-slate-300 pr-2 border-r border-slate-700">
+              WASD / Panah: Jalan di Dermaga · Seret Layar: Putar Kamera
+            </span>
+          )}
           <button
             type="button"
-            onClick={onLeave}
-            className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+            onClick={() => {
+              const next = !sprinting;
+              setSprinting(next);
+              if (sprintRef) sprintRef.current = next;
+            }}
+            className={`px-2.5 py-1.5 text-[11px] font-bold border ${
+              sprinting
+                ? 'bg-amber-500 border-amber-300 text-slate-950'
+                : 'bg-slate-800 border-slate-600 text-slate-200 hover:bg-slate-700'
+            }`}
           >
-            Keluar Lobby
+            {sprinting ? 'LARI: ON' : 'LARI'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRosterOpen((o) => !o)}
+            className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-[11px] font-semibold flex items-center gap-1.5"
+          >
+            <Users className="w-3.5 h-3.5 text-sky-400" />
+            Penumpang ({room.players.length})
           </button>
           <button
             type="button"
             data-testid="prematch-ready-btn"
             onClick={() => onToggleReady(!localPlayer?.ready)}
-            className={`flex-1 py-2.5 font-display font-bold text-sm tracking-wide ${
+            className={`px-3 py-1.5 text-[11px] font-bold ${
               localPlayer?.ready
-                ? 'bg-slate-700 text-slate-200 hover:bg-slate-600'
+                ? 'bg-emerald-700/80 border border-emerald-400 text-emerald-100'
                 : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
             }`}
           >
-            {localPlayer?.ready ? 'BATAL SIAP (TUNGGU COUNTDOWN)' : 'SIAP PERTANDINGAN'}
+            {localPlayer?.ready ? 'SIAP ✓' : 'SIAP'}
           </button>
+          {boardingPhase === 'waiting' && (
+            <button
+              type="button"
+              onClick={onLeave}
+              className="px-3 py-1.5 bg-rose-900/80 hover:bg-rose-800 border border-rose-500/60 text-rose-100 text-[11px] font-semibold"
+            >
+              Keluar Lobby
+            </button>
+          )}
         </div>
       </div>
     </div>
