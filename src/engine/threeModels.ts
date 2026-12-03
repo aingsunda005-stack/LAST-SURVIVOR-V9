@@ -5,6 +5,8 @@ import {
   getOutfitTextureSet,
   makeBoneTexture,
   makeContactShadowTexture,
+  makeMetalPanelTexture,
+  makePlasterWallTexture,
 } from './threeHelpers';
 import {
   BareboneAnimationState,
@@ -28,6 +30,8 @@ import {
 
 let sharedShadowTex: THREE.CanvasTexture | null = null;
 let sharedBoneTex: THREE.CanvasTexture | null = null;
+let sharedBareboneMetalTex: THREE.CanvasTexture | null = null;
+let sharedBareboneChuteTex: THREE.CanvasTexture | null = null;
 
 function getContactShadowTexture() {
   if (!sharedShadowTex) sharedShadowTex = makeContactShadowTexture();
@@ -37,6 +41,16 @@ function getContactShadowTexture() {
 function getBoneTextures() {
   if (!sharedBoneTex) sharedBoneTex = makeBoneTexture();
   return { boneMap: sharedBoneTex };
+}
+
+function getSharedMetalPanelTex() {
+  if (!sharedBareboneMetalTex) sharedBareboneMetalTex = makeMetalPanelTexture(128, true);
+  return sharedBareboneMetalTex;
+}
+
+function getSharedChuteTex() {
+  if (!sharedBareboneChuteTex) sharedBareboneChuteTex = makePlasterWallTexture(128, true);
+  return sharedBareboneChuteTex;
 }
 
 export function disposeObject3D(root: THREE.Object3D) {
@@ -1048,8 +1062,9 @@ export function createBuggyMesh(vehicleSkinId = 'veh_sandrunner'): THREE.Group {
 
   const buggy = new THREE.Group();
 
-  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.5, metalness: 0.45 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.3, metalness: 0.7 });
+  const panelTex = getSharedMetalPanelTex();
+  const bodyMat = new THREE.MeshStandardMaterial({ map: panelTex, color: bodyColor, roughness: 0.48, metalness: 0.45 });
+  const accentMat = new THREE.MeshStandardMaterial({ map: panelTex, color: accentColor, roughness: 0.3, metalness: 0.7 });
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9, metalness: 0.05 });
   const rimMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.25, metalness: 0.85 });
   const glassMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.1, metalness: 0.8 });
@@ -1113,13 +1128,16 @@ export function createTransportAircraftMesh(): {
   const group = new THREE.Group();
   const propellers: THREE.Object3D[] = [];
 
+  const planePanelTex = getSharedMetalPanelTex();
   const hullMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
+    map: planePanelTex,
+    color: 0x64748b,
     roughness: 0.45,
-    metalness: 0.65,
+    metalness: 0.62,
   });
   const bellyMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
+    map: planePanelTex,
+    color: 0x334155,
     roughness: 0.6,
     metalness: 0.45,
   });
@@ -1224,13 +1242,16 @@ export function createParachuteMesh(parachuteSkinId = 'chute_vanguard'): THREE.G
   const accent = new THREE.Color(skin?.accentColor || '#f59e0b');
 
   const chute = new THREE.Group();
+  const chuteTex = getSharedChuteTex();
   const canopyMat = new THREE.MeshStandardMaterial({
+    map: chuteTex,
     color: primary,
-    roughness: 0.7,
+    roughness: 0.68,
     metalness: 0.1,
     side: THREE.DoubleSide,
   });
   const trimMat = new THREE.MeshStandardMaterial({
+    map: chuteTex,
     color: accent,
     roughness: 0.5,
     metalness: 0.2,

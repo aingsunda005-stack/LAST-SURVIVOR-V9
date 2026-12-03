@@ -12,6 +12,9 @@ import {
   createConfiguredRenderer,
   createManagedFrameLoop,
   detectSoftwareWebGL,
+  getEffectiveTextureSize,
+  makeArenaDeckTexture,
+  makeMetalPanelTexture,
 } from './threeHelpers';
 import {
   CharacterRig,
@@ -20,44 +23,6 @@ import {
   disposeObject3D,
   updateCharacterPose,
 } from './threeModels';
-
-function makeArenaDeckTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#070b14';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Subtle tactical hex/grid lines
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
-  ctx.lineWidth = 1.5;
-  for (let i = 0; i <= 512; i += 64) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i, 512);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, i);
-    ctx.lineTo(512, i);
-    ctx.stroke();
-  }
-
-  // Warm ember reflection patches
-  const grad = ctx.createRadialGradient(256, 256, 20, 256, 256, 250);
-  grad.addColorStop(0, 'rgba(249, 115, 22, 0.16)');
-  grad.addColorStop(0.5, 'rgba(30, 64, 175, 0.10)');
-  grad.addColorStop(1, 'rgba(2, 6, 23, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(8, 8);
-  return tex;
-}
 
 function makeBokehGlowTexture(innerRgba: string, midRgba: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -111,7 +76,13 @@ export const LoginArenaScene3D: React.FC = () => {
     scene.background = new THREE.Color(0x050914);
     scene.fog = new THREE.FogExp2(0x070d1e, 0.052);
 
-    const envTex = applyEnvironmentMap(renderer, scene);
+    const envTex = applyEnvironmentMap(renderer, scene, lowQ);
+    const texSize = getEffectiveTextureSize(
+      autoSettings,
+      isSoftwareGl,
+      renderer.capabilities.maxTextureSize
+    );
+    const enableMipmaps = !lowQ && !isSoftwareGl;
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -151,8 +122,8 @@ export const LoginArenaScene3D: React.FC = () => {
     muzzleRightLight.position.set(2.55, 1.35, 0.65);
     scene.add(muzzleRightLight);
 
-    // Futuristic Arena Deck Floor
-    const deckTex = makeArenaDeckTexture();
+    // Futuristic Barebone Arena Deck Floor
+    const deckTex = makeArenaDeckTexture(texSize, enableMipmaps);
     const deckGeo = new THREE.PlaneGeometry(46, 36);
     const deckMat = new THREE.MeshStandardMaterial({
       map: deckTex,
@@ -177,11 +148,13 @@ export const LoginArenaScene3D: React.FC = () => {
     arenaRing.position.set(0, 0.02, -0.5);
     scene.add(arenaRing);
 
-    // Distant futuristic citadel monoliths & holographic spires (depth-of-field backdrop)
+    // Distant futuristic citadel monoliths & holographic spires (Barebone metal panel finish)
     const backdropGroup = new THREE.Group();
     scene.add(backdropGroup);
+    const pillarTex = makeMetalPanelTexture(texSize, enableMipmaps);
     const pillarMat = new THREE.MeshStandardMaterial({
-      color: 0x0b1222,
+      map: pillarTex,
+      color: 0x162238,
       roughness: 0.72,
       metalness: 0.45,
     });
@@ -616,6 +589,7 @@ export const LoginArenaScene3D: React.FC = () => {
       blueBokehTex.dispose();
       orangeBokehTex.dispose();
       deckTex.dispose();
+      pillarTex.dispose();
       petalGeo.dispose();
       petalMat.dispose();
       emberGeo.dispose();

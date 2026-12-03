@@ -8,7 +8,12 @@ import {
   createManagedFrameLoop,
   detectSoftwareWebGL,
   getEffectiveTextureSize,
+  makeBarkTexture,
+  makeFoliageTexture,
+  makeMetalPanelTexture,
+  makePlasterWallTexture,
   makeRockTexture,
+  makeRoofTileTexture,
   makeSakuraBannerTexture,
   makeSakuraCourtyardTexture,
   makeWoodPlankTexture,
@@ -115,8 +120,15 @@ export const LobbyScene3D: React.FC<LobbyScene3DProps> = ({
 
     const isSoftwareGl = detectSoftwareWebGL();
     const lowQ = isLowQualityPreset(settings);
-    const texSize = getEffectiveTextureSize(settings, isSoftwareGl);
+    const enableMipmaps = !lowQ && !isSoftwareGl;
     const renderer = createConfiguredRenderer(container, settings, isSoftwareGl);
+    const texSize = getEffectiveTextureSize(
+      settings,
+      isSoftwareGl,
+      renderer.capabilities.maxTextureSize
+    );
+    const maxAniso = lowQ ? 1 : Math.min(2, renderer.capabilities.getMaxAnisotropy());
+    const lobbyTexturesToDispose: THREE.Texture[] = [];
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x130d24);
@@ -267,10 +279,11 @@ export const LobbyScene3D: React.FC<LobbyScene3DProps> = ({
     lakePlane.receiveShadow = true;
     envGroup.add(lakePlane);
 
-    // 3. Foreground Stone/Sand Temple Courtyard + Stepping Stones
-    const courtyardTex = makeSakuraCourtyardTexture();
+    // 3. Foreground Stone/Sand Temple Courtyard + Stepping Stones (Barebone motifs)
+    const courtyardTex = makeSakuraCourtyardTexture(texSize, enableMipmaps);
     courtyardTex.repeat.set(4, 3);
-    courtyardTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    courtyardTex.anisotropy = maxAniso;
+    lobbyTexturesToDispose.push(courtyardTex);
     const courtyardMat = new THREE.MeshStandardMaterial({
       map: courtyardTex,
       roughness: 0.88,
@@ -282,10 +295,12 @@ export const LobbyScene3D: React.FC<LobbyScene3DProps> = ({
     courtyard.receiveShadow = moonKey.castShadow;
     envGroup.add(courtyard);
 
-    const rockTex = makeRockTexture(texSize);
+    const rockTex = makeRockTexture(texSize, enableMipmaps);
+    rockTex.anisotropy = maxAniso;
+    lobbyTexturesToDispose.push(rockTex);
     const rockMat = new THREE.MeshStandardMaterial({
       map: rockTex,
-      color: 0x475569,
+      color: 0x8594a6,
       roughness: 0.85,
       metalness: 0.08,
     });
@@ -360,20 +375,35 @@ export const LobbyScene3D: React.FC<LobbyScene3DProps> = ({
     shrineGroup.rotation.y = 0.28;
     envGroup.add(shrineGroup);
 
-    const darkTimberMat = new THREE.MeshStandardMaterial({ color: 0x281719, roughness: 0.75 });
+    const plankTex = makeWoodPlankTexture(texSize, enableMipmaps);
+    plankTex.anisotropy = maxAniso;
+    const pagodaRoofTex = makeRoofTileTexture(texSize, enableMipmaps);
+    pagodaRoofTex.repeat.set(2, 2);
+    const shojiTex = makePlasterWallTexture(texSize, enableMipmaps);
+    const vermilionTex = makeMetalPanelTexture(texSize, enableMipmaps);
+    lobbyTexturesToDispose.push(plankTex, pagodaRoofTex, shojiTex, vermilionTex);
+
+    const darkTimberMat = new THREE.MeshStandardMaterial({
+      map: plankTex,
+      color: 0x5c3a3e,
+      roughness: 0.75,
+    });
     const shojiMat = new THREE.MeshStandardMaterial({
+      map: shojiTex,
       color: 0xffedd5,
       emissive: 0xfb923c,
       emissiveIntensity: 0.65,
       roughness: 0.4,
     });
     const pagodaRoofMat = new THREE.MeshStandardMaterial({
-      color: 0x1e2538,
+      map: pagodaRoofTex,
+      color: 0x5b6b8c,
       roughness: 0.52,
       metalness: 0.25,
     });
     const vermilionMat = new THREE.MeshStandardMaterial({
-      color: 0xb91c1c,
+      map: vermilionTex,
+      color: 0xd93838,
       roughness: 0.42,
       metalness: 0.22,
     });
@@ -409,7 +439,6 @@ export const LobbyScene3D: React.FC<LobbyScene3DProps> = ({
     bridgeGroup.rotation.y = -0.35;
     envGroup.add(bridgeGroup);
 
-    const plankTex = makeWoodPlankTexture(texSize);
     const bridgeDeckMat = new THREE.MeshStandardMaterial({ map: plankTex, roughness: 0.72 });
     const bridgeSegments = 9;
     for (let i = 0; i < bridgeSegments; i++) {
@@ -451,18 +480,27 @@ export const LobbyScene3D: React.FC<LobbyScene3DProps> = ({
     gakuzuka.position.set(0, 4.45, 0);
     toriiGroup.add(kasagi, kasagiCap, nuki, gakuzuka);
 
-    // 6. Large Sakura Trees (Left & Right) with Wind-Swaying Blossom Canopies
-    const barkMat = new THREE.MeshStandardMaterial({ color: 0x2b1d24, roughness: 0.9 });
+    // 6. Large Sakura Trees (Left & Right) with Barebone bark & blossom foliage textures
+    const barkTex = makeBarkTexture(texSize, enableMipmaps);
+    const sakuraFoliageTex = makeFoliageTexture('sakura', texSize, enableMipmaps);
+    lobbyTexturesToDispose.push(barkTex, sakuraFoliageTex);
+    const barkMat = new THREE.MeshStandardMaterial({
+      map: barkTex,
+      color: 0x7c5a63,
+      roughness: 0.9,
+    });
     const sakuraCanopyLight = new THREE.MeshStandardMaterial({
+      map: sakuraFoliageTex,
       color: 0xfbcfe8,
       emissive: 0x831843,
-      emissiveIntensity: 0.28,
+      emissiveIntensity: 0.25,
       roughness: 0.72,
     });
     const sakuraCanopyDeep = new THREE.MeshStandardMaterial({
+      map: sakuraFoliageTex,
       color: 0xf472b6,
       emissive: 0x9d174d,
-      emissiveIntensity: 0.32,
+      emissiveIntensity: 0.28,
       roughness: 0.72,
     });
 
@@ -565,7 +603,8 @@ export const LobbyScene3D: React.FC<LobbyScene3DProps> = ({
     buildStoneToro(4.1, -1.9);
 
     // Sakura Festival Banners (foreground-left & foreground-right)
-    const bannerTex = makeSakuraBannerTexture();
+    const bannerTex = makeSakuraBannerTexture(texSize, enableMipmaps);
+    lobbyTexturesToDispose.push(bannerTex);
     const bannerMat = new THREE.MeshStandardMaterial({
       map: bannerTex,
       roughness: 0.6,
@@ -866,6 +905,7 @@ export const LobbyScene3D: React.FC<LobbyScene3DProps> = ({
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('resize', onResize);
       disposeObject3D(scene);
+      lobbyTexturesToDispose.forEach((t) => t.dispose());
       envTex.dispose();
       renderer.dispose();
     };

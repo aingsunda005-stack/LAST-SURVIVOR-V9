@@ -1,5 +1,5 @@
 extends Node
-## Real Device Detection, Android 10+ Compatibility, Memory & Adaptive FPS Optimizer (Godot 4.3).
+## Real Device Detection, Android 5.0+ Compatibility, Memory & Adaptive FPS Optimizer (Godot 4.3).
 
 signal capabilities_detected(caps: Dictionary)
 signal settings_applied(settings: Dictionary)
@@ -39,7 +39,7 @@ func _ready() -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-		# Throttle rendering & pause audio buses in background to prevent Android 10 OOM/battery kill
+		# Throttle rendering & pause audio buses in background to prevent Android OOM/battery kill
 		Engine.max_fps = 10
 		AudioServer.set_bus_mute(0, true)
 	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
@@ -97,7 +97,7 @@ func detect_device_capabilities() -> Dictionary:
 
 	var low_gpu := _is_low_end_gpu(gpu_name)
 	var tier := "mid"
-	if ram_mb <= 2300 or low_gpu or (os_name == "Android" and cpu_cores <= 4):
+	if ram_mb <= 2300 or low_gpu or (os_name == "Android" and (cpu_cores <= 4 or (android_api > 0 and android_api < 26))):
 		tier = "low"
 	elif ram_mb <= 3500:
 		tier = "mid"
@@ -256,7 +256,18 @@ func _read_system_ram_mb() -> int:
 
 func _parse_android_api(ver_str: String) -> int:
 	var major := int(ver_str.get_slice(".", 0)) if ver_str.is_valid_int() or ver_str.contains(".") else 10
-	if major <= 10:
+	var minor := int(ver_str.get_slice(".", 1)) if ver_str.contains(".") else 0
+	if major <= 5:
+		return 22 if minor >= 1 else 21
+	if major == 6:
+		return 23
+	if major == 7:
+		return 25 if minor >= 1 else 24
+	if major == 8:
+		return 27 if minor >= 1 else 26
+	if major == 9:
+		return 28
+	if major == 10:
 		return 29
 	if major == 11:
 		return 30
@@ -266,15 +277,22 @@ func _parse_android_api(ver_str: String) -> int:
 		return 33
 	if major == 14:
 		return 34
-	return 35
+	if major == 15:
+		return 35
+	return 36
 
 func _is_low_end_gpu(gpu_name: String) -> bool:
 	var lower := gpu_name.to_lower()
 	return (
-		"mali-g31" in lower
+		"mali-400" in lower
+		or "mali-450" in lower
+		or "mali-g31" in lower
 		or "mali-g52" in lower
 		or "mali-t" in lower
 		or "powervr" in lower
+		or "tegra" in lower
+		or "adreno (tm) 3" in lower
+		or "adreno (tm) 4" in lower
 		or "adreno (tm) 5" in lower
 		or "adreno (tm) 610" in lower
 	)

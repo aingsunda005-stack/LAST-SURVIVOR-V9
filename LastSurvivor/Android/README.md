@@ -1,12 +1,12 @@
-# Android 10+ (API 29+) APK Build & Verification Guide
+# Android 5.0+ (API 21+) APK Build & Verification Guide
 
-This directory contains the Android Gradle configuration, manifest, and signing setup for building **Last Survivor** as installable APKs (`game-debug.apk` and `game-release.apk`) targeting **Android 10 (API Level 29)** through **Android 15+** on **ARM64 (`arm64-v8a`)**.
+This directory contains the Android Gradle configuration, manifest, and signing setup for building **Last Survivor** as installable APKs (`game-debug.apk` and `game-release.apk`) targeting **Android 5.0 Lollipop (API Level 21)** through **Android 15+** on **ARMv7 & ARM64 (`armeabi-v7a`, `arm64-v8a`)**.
 
 ## Compatibility Targets
-- **Minimum SDK**: `29` (Android 10)
+- **Minimum SDK**: `21` (Android 5.0 Lollipop)
 - **Target SDK**: `34` (Android 14)
-- **ABI**: `arm64-v8a`
-- **Graphics API**: OpenGL ES 3.0 (`gl_compatibility` in `project.godot`) for broad Android 10 low-end/mid-range GPU compatibility (Mali-G31/G52, Adreno 5xx/6xx/7xx)
+- **ABI**: `armeabi-v7a`, `arm64-v8a`
+- **Graphics API**: OpenGL ES 2.0 / 3.0 (`gl_compatibility` in `project.godot`) for broad Android 5.0+ low-end to high-end GPU compatibility (Mali-400/G31/G52, Adreno 3xx–8xx)
 - **Aspect Ratios**: `16:9`, `18:9`, `19:9`, `20:9` (`sensorLandscape`, `android:max_aspect=2.4`)
 - **Minimal Permissions**: `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`
 

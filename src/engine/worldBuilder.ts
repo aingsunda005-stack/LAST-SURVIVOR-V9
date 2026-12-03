@@ -24,22 +24,16 @@ import { validateSpawnPosition } from './collision';
 import type { ColliderBox } from './collision';
 import { SpatialHashGrid2D } from './spatialGrid';
 import {
+  applyBareboneAtlasRegionToGeometry,
+  createBareboneCanvasTexture,
+  createBareboneEnvironmentAtlas,
+  createBareboneStreamController,
+  type BareboneTextureSize,
+} from './bareboneTextures';
+import {
   createBermudaTerrainMaterial,
   createOceanWaterMaterial,
   createRiverWaterMaterial,
-  makeBrickWallTexture,
-  makeCobbleRoadTexture,
-  makeCorrugatedMetalTexture,
-  makeMetalPanelTexture,
-  makeOceanSurfaceTexture,
-  makePlasterWallTexture,
-  makeRoadAsphaltTexture,
-  makeRockTexture,
-  makeRoofTileTexture,
-  makeRunwayTexture,
-  makeSandTexture,
-  makeSurfaceBumpTexture,
-  makeWoodPlankTexture,
 } from './threeHelpers';
 import type { OceanWaterUniforms } from './threeHelpers';
 
@@ -73,11 +67,15 @@ export const BERMUDA_LANDMARKS: WorldLandmark[] = BERMUDA_REGIONS.map((r) => ({
 export const WORLD_LANDMARKS = BERMUDA_LANDMARKS;
 
 export interface WorldBuildQuality {
-  textureSize?: 128 | 256;
+  textureSize?: BareboneTextureSize;
   terrainSegs?: number;
   enableShadows?: boolean;
   lowEndMode?: boolean;
   renderDistance?: number;
+  enableMipmaps?: boolean;
+  streamTextures?: boolean;
+  atlasSize?: 256 | 512 | 1024;
+  useBumpMaps?: boolean;
 }
 
 export interface CullableGroupEntry {
@@ -104,6 +102,7 @@ export interface BuiltWorld {
   riverUniforms: { uTime: { value: number } };
   oceanOuterMat: THREE.MeshStandardMaterial;
   boats: { group: THREE.Group; baseY: number; phase: number }[];
+  cancelTextureStreams: () => void;
 }
 
 function buildSeamlessOceanGeometry(lowEndMode: boolean): THREE.BufferGeometry {
@@ -369,89 +368,88 @@ export function buildBattleIslandWorld(
   seed = 101,
   quality: WorldBuildQuality = {}
 ): BuiltWorld {
-  const texSize = quality.textureSize ?? 256;
+  const targetTexSize: BareboneTextureSize = quality.textureSize ?? 256;
   const terrainSegs = Math.max(24, Math.min(64, quality.terrainSegs ?? 48));
   const enableShadows = quality.enableShadows ?? true;
   const lowEndMode = Boolean(quality.lowEndMode);
+  const enableMipmaps = quality.enableMipmaps ?? true;
+  const streamTextures = quality.streamTextures ?? (!lowEndMode && targetTexSize > 128);
+  const initialTexSize: BareboneTextureSize = streamTextures ? 128 : targetTexSize;
+  const atlasSize = quality.atlasSize ?? (lowEndMode ? 256 : 512);
+  const useBumpMaps = quality.useBumpMaps ?? !lowEndMode;
 
   const texturesToDispose: THREE.Texture[] = [];
   const materialsToDispose: THREE.Material[] = [];
   const cullGroups: CullableGroupEntry[] = [];
   const colliders: ColliderBox[] = [];
-  const texLoader = new THREE.TextureLoader();
   const maxAniso = lowEndMode ? 1 : Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  const streamCtrl = createBareboneStreamController();
 
-  // 1. Compact Android-Friendly PBR Textures (128px on Low-End / 256px Standard+)
-  const grassTex = texLoader.load('/src/assets/images/tex_terrain_grass_1796138126637.jpg');
-  grassTex.colorSpace = THREE.SRGBColorSpace;
-  grassTex.wrapS = THREE.RepeatWrapping;
-  grassTex.wrapT = THREE.RepeatWrapping;
-  grassTex.repeat.set(22, 22);
-  grassTex.anisotropy = maxAniso;
-  texturesToDispose.push(grassTex);
+  const makeWorldTexture = (
+    kind: Parameters<typeof createBareboneCanvasTexture>[0],
+    repeatX = 1,
+    repeatY = 1,
+    isColor = true
+  ) => {
+    const tex = createBareboneCanvasTexture(kind, initialTexSize, {
+      isColor,
+      repeatX,
+      repeatY,
+      anisotropy: maxAniso,
+      enableMipmaps,
+    });
+    texturesToDispose.push(tex);
+    if (streamTextures && targetTexSize > initialTexSize) {
+      streamCtrl.enqueueUpgrade(tex, kind, targetTexSize);
+    }
+    return tex;
+  };
 
-  const concreteTex = texLoader.load('/src/assets/images/tex_concrete_asphalt_1796138127665.jpg');
-  concreteTex.colorSpace = THREE.SRGBColorSpace;
-  concreteTex.wrapS = THREE.RepeatWrapping;
-  concreteTex.wrapT = THREE.RepeatWrapping;
-  concreteTex.repeat.set(3, 3);
-  concreteTex.anisotropy = maxAniso;
-  texturesToDispose.push(concreteTex);
-
-  const sandTex = makeSandTexture(texSize);
-  sandTex.anisotropy = maxAniso;
-  texturesToDispose.push(sandTex);
-
-  const rockTex = makeRockTexture(texSize);
-  rockTex.anisotropy = maxAniso;
-  texturesToDispose.push(rockTex);
-
-  const roofTileTex = makeRoofTileTexture(texSize);
-  roofTileTex.repeat.set(2, 2);
-  roofTileTex.anisotropy = maxAniso;
-  texturesToDispose.push(roofTileTex);
-
-  const bumpTex = makeSurfaceBumpTexture();
-  bumpTex.repeat.set(16, 16);
+  // 1. Barebone Smooth Geometric Textures (Fast 128px base -> idle-streamed 256/512px)
+  const grassTex = makeWorldTexture('grass', 22, 22);
+  const concreteTex = makeWorldTexture('concrete', 3, 3);
+  const sandTex = makeWorldTexture('sand', 16, 16);
+  const rockTex = makeWorldTexture('rock', 4, 4);
+  const roofTileTex = makeWorldTexture('roof_tile', 2, 2);
+  const bumpTex = createBareboneCanvasTexture('surface_bump', 128, {
+    isColor: false,
+    repeatX: 16,
+    repeatY: 16,
+    enableMipmaps,
+  });
   texturesToDispose.push(bumpTex);
-
-  const archBumpTex = makeSurfaceBumpTexture();
-  archBumpTex.repeat.set(3, 3);
+  const archBumpTex = createBareboneCanvasTexture('surface_bump', 128, {
+    isColor: false,
+    repeatX: 3,
+    repeatY: 3,
+    enableMipmaps,
+  });
   texturesToDispose.push(archBumpTex);
+  const roadTex = makeWorldTexture('road_asphalt', 1, 1);
+  const cobbleTex = makeWorldTexture('cobble_road', 2, 2);
+  const runwayTex = makeWorldTexture('runway', 1, 5);
+  const woodTex = makeWorldTexture('wood_plank', 2, 2);
+  const metalTex = makeWorldTexture('corrugated_metal', 3, 2);
+  const plasterTex = makeWorldTexture('plaster', 2, 2);
+  const brickTex = makeWorldTexture('brick', 2, 2);
+  const panelTex = makeWorldTexture('metal_panel', 2, 2);
+  const barkTex = makeWorldTexture('bark', 1, 2);
+  const pineFoliageTex = makeWorldTexture('pine_foliage', 2, 2);
+  const palmFoliageTex = makeWorldTexture('palm_foliage', 2, 2);
 
-  const roadTex = makeRoadAsphaltTexture(texSize);
-  roadTex.anisotropy = maxAniso;
-  texturesToDispose.push(roadTex);
-
-  const cobbleTex = makeCobbleRoadTexture(texSize);
-  cobbleTex.repeat.set(2, 2);
-  cobbleTex.anisotropy = maxAniso;
-  texturesToDispose.push(cobbleTex);
-
-  const runwayTex = makeRunwayTexture(texSize);
-  runwayTex.repeat.set(1, 5);
-  runwayTex.anisotropy = maxAniso;
-  texturesToDispose.push(runwayTex);
-
-  const woodTex = makeWoodPlankTexture(texSize);
-  woodTex.repeat.set(2, 2);
-  texturesToDispose.push(woodTex);
-
-  const metalTex = makeCorrugatedMetalTexture(texSize);
-  metalTex.repeat.set(3, 2);
-  texturesToDispose.push(metalTex);
-
-  const plasterTex = makePlasterWallTexture(texSize);
-  plasterTex.repeat.set(2, 2);
-  texturesToDispose.push(plasterTex);
-
-  const brickTex = makeBrickWallTexture(texSize);
-  brickTex.repeat.set(2, 2);
-  texturesToDispose.push(brickTex);
-
-  const panelTex = makeMetalPanelTexture(texSize);
-  panelTex.repeat.set(2, 2);
-  texturesToDispose.push(panelTex);
+  // Shared 4x2 Barebone Environment Texture Atlas for crates, loot containers & modular props
+  const bareboneAtlasTex = createBareboneEnvironmentAtlas(atlasSize, {
+    anisotropy: maxAniso,
+    enableMipmaps,
+  });
+  texturesToDispose.push(bareboneAtlasTex);
+  const atlasPropMat = new THREE.MeshStandardMaterial({
+    map: bareboneAtlasTex,
+    color: 0xffffff,
+    roughness: 0.72,
+    metalness: 0.14,
+  });
+  materialsToDispose.push(atlasPropMat);
 
   // 2. Terrain Chunking (4 Seamless Chunks covering island + extended underwater seabed beyond sea perimeter)
   const terrainMat = createBermudaTerrainMaterial(grassTex, sandTex, rockTex, bumpTex);
@@ -471,8 +469,11 @@ export function buildBattleIslandWorld(
   }
 
   // 3. Seamless Radial Animated Ocean (Zero square corners or ring seams, smoothly fading to skybox horizon)
-  const oceanWaveTex = makeOceanSurfaceTexture(texSize);
-  oceanWaveTex.anisotropy = maxAniso;
+  const oceanWaveTex = createBareboneCanvasTexture('ocean_wave', targetTexSize >= 256 ? 256 : 128, {
+    isColor: false,
+    anisotropy: maxAniso,
+    enableMipmaps,
+  });
   texturesToDispose.push(oceanWaveTex);
 
   const { material: oceanMat, uniforms: oceanUniforms } = createOceanWaterMaterial(oceanWaveTex);
@@ -491,43 +492,43 @@ export function buildBattleIslandWorld(
   const riverMesh = new THREE.Mesh(riverGeo, riverMat);
   scene.add(riverMesh);
 
-  // Shared PBR Architecture Materials + Tint Cache
+  // Shared Barebone PBR Architecture Materials + Tint Cache
   const concreteMat = new THREE.MeshStandardMaterial({
     map: concreteTex,
-    bumpMap: lowEndMode ? null : archBumpTex,
-    bumpScale: 0.08,
+    bumpMap: useBumpMaps ? archBumpTex : null,
+    bumpScale: 0.06,
     color: 0xffffff,
     roughness: 0.8,
     metalness: 0.08,
   });
   const plasterMat = new THREE.MeshStandardMaterial({
     map: plasterTex,
-    bumpMap: lowEndMode ? null : archBumpTex,
-    bumpScale: 0.06,
+    bumpMap: useBumpMaps ? archBumpTex : null,
+    bumpScale: 0.05,
     color: 0xffffff,
     roughness: 0.84,
     metalness: 0.04,
   });
   const brickMat = new THREE.MeshStandardMaterial({
     map: brickTex,
-    bumpMap: lowEndMode ? null : archBumpTex,
-    bumpScale: 0.12,
+    bumpMap: useBumpMaps ? archBumpTex : null,
+    bumpScale: 0.09,
     color: 0xffffff,
     roughness: 0.86,
     metalness: 0.05,
   });
   const woodMat = new THREE.MeshStandardMaterial({
     map: woodTex,
-    bumpMap: lowEndMode ? null : archBumpTex,
-    bumpScale: 0.08,
+    bumpMap: useBumpMaps ? archBumpTex : null,
+    bumpScale: 0.06,
     color: 0xffffff,
     roughness: 0.76,
     metalness: 0.05,
   });
   const metalPanelMat = new THREE.MeshStandardMaterial({
     map: panelTex,
-    bumpMap: lowEndMode ? null : archBumpTex,
-    bumpScale: 0.06,
+    bumpMap: useBumpMaps ? archBumpTex : null,
+    bumpScale: 0.05,
     color: 0xffffff,
     roughness: 0.42,
     metalness: 0.62,
@@ -540,8 +541,8 @@ export function buildBattleIslandWorld(
   });
   const tileRoofMat = new THREE.MeshStandardMaterial({
     map: roofTileTex,
-    bumpMap: archBumpTex,
-    bumpScale: 0.1,
+    bumpMap: useBumpMaps ? archBumpTex : null,
+    bumpScale: 0.08,
     color: 0xffffff,
     roughness: 0.72,
     metalness: 0.08,
@@ -553,9 +554,19 @@ export function buildBattleIslandWorld(
     transparent: true,
     opacity: 0.76,
   });
-  const trimAmberMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.36, metalness: 0.55 });
-  const darkSlateMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65, metalness: 0.25 });
-  const stonePlinthMat = new THREE.MeshStandardMaterial({ map: rockTex, color: 0x94a3b8, roughness: 0.88, metalness: 0.06 });
+  const trimAmberMat = new THREE.MeshStandardMaterial({
+    map: panelTex,
+    color: 0xf59e0b,
+    roughness: 0.36,
+    metalness: 0.55,
+  });
+  const darkSlateMat = new THREE.MeshStandardMaterial({
+    map: concreteTex,
+    color: 0x475569,
+    roughness: 0.65,
+    metalness: 0.25,
+  });
+  const stonePlinthMat = new THREE.MeshStandardMaterial({ map: rockTex, color: 0xb0bac5, roughness: 0.88, metalness: 0.06 });
   const interiorCrateMat = new THREE.MeshStandardMaterial({ map: woodTex, color: 0xd9a773, roughness: 0.75, metalness: 0.08 });
   const containerRedMat = new THREE.MeshStandardMaterial({ map: metalTex, color: 0xb91c1c, roughness: 0.48, metalness: 0.52 });
   const containerBlueMat = new THREE.MeshStandardMaterial({ map: metalTex, color: 0x1d4ed8, roughness: 0.48, metalness: 0.52 });
@@ -610,8 +621,8 @@ export function buildBattleIslandWorld(
   });
   const roadCobbleMat = new THREE.MeshStandardMaterial({
     map: cobbleTex,
-    bumpMap: archBumpTex,
-    bumpScale: 0.12,
+    bumpMap: useBumpMaps ? archBumpTex : null,
+    bumpScale: 0.09,
     color: 0xffffff,
     roughness: 0.85,
     metalness: 0.06,
@@ -619,6 +630,12 @@ export function buildBattleIslandWorld(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  const bridgeBulbMat = new THREE.MeshStandardMaterial({
+    color: 0xfef08a,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.9,
+  });
+  materialsToDispose.push(bridgeBulbMat);
 
   const asphaltGeos: THREE.BufferGeometry[] = [];
   const cobbleGeos: THREE.BufferGeometry[] = [];
@@ -792,7 +809,7 @@ export function buildBattleIslandWorld(
         pole.position.set(rx, 1.8, lz);
         const bulb = new THREE.Mesh(
           new THREE.SphereGeometry(0.22, 8, 6),
-          new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 0.9 })
+          bridgeBulbMat
         );
         bulb.position.set(rx, 3.55, lz);
         group.add(pole, bulb);
@@ -981,17 +998,22 @@ export function buildBattleIslandWorld(
       addWallMesh(side, 0, floor2Base, side === spec.doorSide);
     });
 
-    // Collision-checked Interior Furniture anchored cleanly inside walls
+    // Collision-checked Interior Furniture anchored cleanly inside walls (using shared Barebone atlas)
     for (const furn of getBuildingFurnitureSpecs(spec)) {
       const fx = furn.x - spec.x;
       const fz = furn.z - spec.z;
+      const geo = new THREE.BoxGeometry(furn.w, furn.h, furn.d);
+      const useAtlas = furn.kind === 'crate';
+      if (useAtlas) {
+        applyBareboneAtlasRegionToGeometry(geo, 'wood_plank');
+      }
       const mat =
         furn.kind === 'console'
           ? metalPanelMat
-          : furn.kind === 'crate'
-          ? interiorCrateMat
+          : useAtlas
+          ? atlasPropMat
           : woodMat;
-      const box = new THREE.Mesh(new THREE.BoxGeometry(furn.w, furn.h, furn.d), mat);
+      const box = new THREE.Mesh(geo, mat);
       box.position.set(fx, floor1Top + furn.h * 0.5, fz);
       box.castShadow = enableShadows;
       box.receiveShadow = enableShadows;
@@ -1162,6 +1184,7 @@ export function buildBattleIslandWorld(
 
       const dialGeo = new THREE.CylinderGeometry(1.15, 1.15, 0.16, 16);
       const dialFaceMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: 0xf59e0b, emissiveIntensity: 0.45 });
+      materialsToDispose.push(dialFaceMat);
       const dialOffsets: [number, number, number, number][] = [
         [0, 0, spec.d * 0.34 + 0.1, Math.PI / 2],
         [0, 0, -(spec.d * 0.34 + 0.1), Math.PI / 2],
@@ -1228,6 +1251,7 @@ export function buildBattleIslandWorld(
       depthWrite: false,
       side: THREE.DoubleSide,
     });
+    materialsToDispose.push(mistMat);
     const mistSpots: [number, number, number, number][] = [
       [-10, 9.5, -124, 34],
       [22, 8.8, -118, 28],
@@ -1277,9 +1301,15 @@ export function buildBattleIslandWorld(
       const sgy = groundHeightAt(sx, sz);
       const table = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.9, 1.5), woodMat);
       table.position.set(sx, sgy + 0.45, sz);
+      const canopyMat = new THREE.MeshStandardMaterial({
+        map: plasterTex,
+        color: awningCol,
+        roughness: 0.7,
+      });
+      materialsToDispose.push(canopyMat);
       const canopy = new THREE.Mesh(
         new THREE.BoxGeometry(3.6, 0.16, 2.2),
-        new THREE.MeshStandardMaterial({ color: awningCol, roughness: 0.7 })
+        canopyMat
       );
       canopy.position.set(sx, sgy + 2.5, sz);
       scene.add(table, canopy);
@@ -1343,9 +1373,16 @@ export function buildBattleIslandWorld(
     const fgy = groundHeightAt(fx, fz);
     const basin = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 0.95, 16), concreteMat);
     basin.position.set(fx, fgy + 0.45, fz);
+    const waterDiscMat = new THREE.MeshStandardMaterial({
+      map: oceanWaveTex,
+      color: 0x0ea5e9,
+      roughness: 0.15,
+      metalness: 0.5,
+    });
+    materialsToDispose.push(waterDiscMat);
     const waterDisc = new THREE.Mesh(
       new THREE.CylinderGeometry(3.0, 3.0, 0.1, 16),
-      new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.15, metalness: 0.5 })
+      waterDiscMat
     );
     waterDisc.position.set(fx, fgy + 0.92, fz);
     const obelisk = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.72, 3.8, 4), brickMat);
@@ -1376,6 +1413,7 @@ export function buildBattleIslandWorld(
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
+    materialsToDispose.push(runwayMat);
     const runway = new THREE.Mesh(new THREE.BoxGeometry(16, 0.16, 62), runwayMat);
     runway.position.set(-92, rgy + 0.1, -70);
     runway.receiveShadow = enableShadows;
@@ -1474,7 +1512,7 @@ export function buildBattleIslandWorld(
     lhBand.position.set(lx, lgy + 5.5, lz);
     const lhLantern = new THREE.Mesh(
       new THREE.CylinderGeometry(1.1, 1.1, 1.6, 12),
-      new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 0.9 })
+      bridgeBulbMat
     );
     lhLantern.position.set(lx, lgy + 11.7, lz);
     scene.add(lhBase, lhBody, lhBand, lhLantern);
@@ -1571,9 +1609,15 @@ export function buildBattleIslandWorld(
       if (ugy < OCEAN_WATER_LEVEL + 0.15) return;
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 2.6, 6), woodMat);
       pole.position.set(ux, ugy + 1.25, uz);
+      const umbrellaMat = new THREE.MeshStandardMaterial({
+        map: plasterTex,
+        color: col,
+        roughness: 0.68,
+      });
+      materialsToDispose.push(umbrellaMat);
       const canopy = new THREE.Mesh(
         new THREE.ConeGeometry(1.8, 0.75, 8),
-        new THREE.MeshStandardMaterial({ color: col, roughness: 0.68 })
+        umbrellaMat
       );
       canopy.position.set(ux, ugy + 2.55, uz);
       scene.add(pole, canopy);
@@ -1589,7 +1633,7 @@ export function buildBattleIslandWorld(
     const poleInst = new THREE.InstancedMesh(poleGeo, darkSlateMat, lampPositions.length);
     const headInst = new THREE.InstancedMesh(
       headGeo,
-      new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 0.85 }),
+      bridgeBulbMat,
       lampPositions.length
     );
     const dummy = new THREE.Object3D();
@@ -1692,7 +1736,12 @@ export function buildBattleIslandWorld(
 
   const dummy = new THREE.Object3D();
   const cTint = new THREE.Color();
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3d28, roughness: 0.9, metalness: 0.05 });
+  const trunkMat = new THREE.MeshStandardMaterial({
+    map: barkTex,
+    color: 0xffffff,
+    roughness: 0.9,
+    metalness: 0.05,
+  });
 
   if (pinePositions.length > 0) {
     const trunkGeo = new THREE.CylinderGeometry(0.24, 0.4, 2.8, 7);
@@ -1701,7 +1750,13 @@ export function buildBattleIslandWorld(
     lowerCrownGeo.translate(0, 3.5, 0);
     const upperCrownGeo = new THREE.ConeGeometry(1.3, 2.8, 8);
     upperCrownGeo.translate(0, 5.4, 0);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.05 });
+    const crownMat = new THREE.MeshStandardMaterial({
+      map: pineFoliageTex,
+      color: 0xffffff,
+      roughness: 0.85,
+      metalness: 0.05,
+    });
+    materialsToDispose.push(crownMat);
 
     const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, pinePositions.length);
     const lowInst = new THREE.InstancedMesh(lowerCrownGeo, crownMat, pinePositions.length);
@@ -1720,7 +1775,7 @@ export function buildBattleIslandWorld(
       trunkInst.setMatrixAt(idx, dummy.matrix);
       lowInst.setMatrixAt(idx, dummy.matrix);
       upInst.setMatrixAt(idx, dummy.matrix);
-      cTint.setHSL(0.32 + (rand() - 0.5) * 0.05, 0.46, 0.24 + rand() * 0.09);
+      cTint.setHSL(0.32 + (rand() - 0.5) * 0.05, 0.46, 0.28 + rand() * 0.09);
       lowInst.setColorAt(idx, cTint);
       upInst.setColorAt(idx, cTint);
       colliders.push({
@@ -1744,7 +1799,13 @@ export function buildBattleIslandWorld(
     palmTrunkGeo.translate(0, 2.1, 0);
     const palmFrondGeo = new THREE.ConeGeometry(2.4, 1.45, 7);
     palmFrondGeo.translate(0, 4.65, 0);
-    const palmCrownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.05 });
+    const palmCrownMat = new THREE.MeshStandardMaterial({
+      map: palmFoliageTex,
+      color: 0xffffff,
+      roughness: 0.78,
+      metalness: 0.05,
+    });
+    materialsToDispose.push(palmCrownMat);
 
     const pTrunkInst = new THREE.InstancedMesh(palmTrunkGeo, trunkMat, palmPositions.length);
     const pCrownInst = new THREE.InstancedMesh(palmFrondGeo, palmCrownMat, palmPositions.length);
@@ -1760,7 +1821,7 @@ export function buildBattleIslandWorld(
       dummy.updateMatrix();
       pTrunkInst.setMatrixAt(idx, dummy.matrix);
       pCrownInst.setMatrixAt(idx, dummy.matrix);
-      cTint.setHSL(0.27 + (rand() - 0.5) * 0.04, 0.56, 0.32 + rand() * 0.08);
+      cTint.setHSL(0.27 + (rand() - 0.5) * 0.04, 0.56, 0.36 + rand() * 0.08);
       pCrownInst.setColorAt(idx, cTint);
       colliders.push({
         minX: tx - 0.42,
@@ -1780,7 +1841,8 @@ export function buildBattleIslandWorld(
   if (rockPositions.length > 0) {
     const rockGeo = new THREE.DodecahedronGeometry(1.3, 0);
     rockGeo.translate(0, 0.65, 0); // Bottom-aligned pivot so rocks never float!
-    const rockMat = new THREE.MeshStandardMaterial({ map: rockTex, color: 0x94a3b8, roughness: 0.88, metalness: 0.08 });
+    const rockMat = new THREE.MeshStandardMaterial({ map: rockTex, color: 0xb0bac5, roughness: 0.88, metalness: 0.08 });
+    materialsToDispose.push(rockMat);
     const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockPositions.length);
     rockInst.castShadow = enableShadows;
     rockInst.receiveShadow = enableShadows;
@@ -1806,9 +1868,29 @@ export function buildBattleIslandWorld(
     scene.add(rockInst);
   }
 
-  // 11. Loot Spawns Across All 8 Bermuda Regions
+  // 11. Loot Spawns Across All 8 Bermuda Regions (Pooled materials + Barebone pattern textures)
   const lootItems: LootItemWorld[] = [];
   const lootMeshes = new Map<string, THREE.Group>();
+  const lootMatCache = new Map<string, THREE.Material>();
+  const getLootStdMat = (key: string, params: THREE.MeshStandardMaterialParameters) => {
+    let m = lootMatCache.get(key);
+    if (!m) {
+      m = new THREE.MeshStandardMaterial(params);
+      lootMatCache.set(key, m);
+      materialsToDispose.push(m);
+    }
+    return m;
+  };
+  const getLootBasicMat = (colorHex: number) => {
+    const key = `ring_${colorHex}`;
+    let m = lootMatCache.get(key);
+    if (!m) {
+      m = new THREE.MeshBasicMaterial({ color: colorHex });
+      lootMatCache.set(key, m);
+      materialsToDispose.push(m);
+    }
+    return m;
+  };
 
   BERMUDA_LOOT_DEFS.forEach((ld, idx) => {
     const id = `loot_${idx}`;
@@ -1855,12 +1937,12 @@ export function buildBattleIslandWorld(
     if (ld.kind === 'scope') {
       base = new THREE.Mesh(
         new THREE.CylinderGeometry(0.16, 0.19, 0.38, 12),
-        new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.28, metalness: 0.75 })
+        getLootStdMat('scope_body', { map: panelTex, color: 0x334155, roughness: 0.28, metalness: 0.75 })
       );
       base.rotation.x = Math.PI / 2;
       const lensCap = new THREE.Mesh(
         new THREE.CylinderGeometry(0.13, 0.13, 0.4, 12),
-        new THREE.MeshStandardMaterial({
+        getLootStdMat(`scope_lens_${ld.scopeId || 'std'}`, {
           color: colorHex,
           emissive: ld.scopeId === 'scope_1x' ? 0xef4444 : 0x06b6d4,
           emissiveIntensity: 0.8,
@@ -1869,15 +1951,27 @@ export function buildBattleIslandWorld(
       lensCap.rotation.x = Math.PI / 2;
       g.add(lensCap);
     } else {
+      const boxGeo =
+        ld.kind === 'crate'
+          ? new THREE.BoxGeometry(1.2, 0.85, 0.9)
+          : new THREE.BoxGeometry(0.58, 0.28, 0.42);
+      if (ld.kind === 'crate') {
+        applyBareboneAtlasRegionToGeometry(boxGeo, 'metal_panel');
+      }
       base = new THREE.Mesh(
-        ld.kind === 'crate' ? new THREE.BoxGeometry(1.2, 0.85, 0.9) : new THREE.BoxGeometry(0.58, 0.28, 0.42),
-        new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.35, metalness: 0.45 })
+        boxGeo,
+        getLootStdMat(`loot_${ld.kind}_${colorHex}`, {
+          map: ld.kind === 'crate' ? bareboneAtlasTex : panelTex,
+          color: colorHex,
+          roughness: 0.38,
+          metalness: 0.42,
+        })
       );
     }
 
     const glowRing = new THREE.Mesh(
       new THREE.TorusGeometry(ld.kind === 'crate' ? 0.9 : 0.42, 0.03, 6, 20),
-      new THREE.MeshBasicMaterial({ color: colorHex })
+      getLootBasicMat(colorHex)
     );
     glowRing.rotation.x = Math.PI / 2;
     glowRing.position.y = -0.25;
@@ -1887,24 +1981,26 @@ export function buildBattleIslandWorld(
   });
 
   // Safe Zone helper objects (kept invisible in 3D so no boundary wall/ring cuts across land, roads, buildings, or beaches)
+  const safeZoneRingMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide });
   const safeZoneRing = new THREE.Mesh(
     new THREE.RingGeometry(0.992, 1.0, 64),
-    new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+    safeZoneRingMat
   );
   safeZoneRing.rotation.x = -Math.PI / 2;
   safeZoneRing.position.y = 0.35;
   safeZoneRing.visible = false;
   scene.add(safeZoneRing);
 
+  const safeZoneWallMat = new THREE.MeshBasicMaterial({
+    color: 0x0284c7,
+    transparent: true,
+    opacity: 0.14,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
   const safeZoneWall = new THREE.Mesh(
     new THREE.CylinderGeometry(1, 1, 45, 48, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0x0284c7,
-      transparent: true,
-      opacity: 0.14,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    })
+    safeZoneWallMat
   );
   safeZoneWall.position.y = 22;
   safeZoneWall.visible = false;
@@ -1933,7 +2029,9 @@ export function buildBattleIslandWorld(
     containerBlueMat,
     roadAsphaltMat,
     roadCobbleMat,
-    trunkMat
+    trunkMat,
+    safeZoneRingMat,
+    safeZoneWallMat
   );
   matCache.forEach((m) => materialsToDispose.push(m));
 
@@ -1954,5 +2052,6 @@ export function buildBattleIslandWorld(
     riverUniforms,
     oceanOuterMat,
     boats,
+    cancelTextureStreams: () => streamCtrl.cancelAll(),
   };
 }

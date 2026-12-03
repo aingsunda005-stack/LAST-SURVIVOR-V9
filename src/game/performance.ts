@@ -29,6 +29,11 @@ export interface GraphicsPresetProfile {
 }
 
 const ANDROID_API_MAP: Record<number, number> = {
+  5: 21,
+  6: 23,
+  7: 24,
+  8: 26,
+  9: 28,
   10: 29,
   11: 30,
   12: 31,
@@ -48,13 +53,20 @@ export function parseAndroidVersionFromUserAgent(ua: string): {
   }
   const match = ua.match(/Android\s+(\d+)(?:\.(\d+))?/i);
   if (!match) {
-    return { isAndroid: true, version: 10, apiLevel: 29 };
+    return { isAndroid: true, version: 5, apiLevel: 21 };
   }
   const major = Number(match[1]);
+  const minor = match[2] !== undefined ? Number(match[2]) : 0;
   if (!Number.isFinite(major) || major <= 0) {
-    return { isAndroid: true, version: 10, apiLevel: 29 };
+    return { isAndroid: true, version: 5, apiLevel: 21 };
   }
-  const apiLevel = ANDROID_API_MAP[major] ?? (major >= 10 ? 29 + (major - 10) : 28);
+  let apiLevel = ANDROID_API_MAP[major];
+  if (major === 5 && minor >= 1) apiLevel = 22;
+  else if (major === 7 && minor >= 1) apiLevel = 25;
+  else if (major === 8 && minor >= 1) apiLevel = 27;
+  if (apiLevel === undefined) {
+    apiLevel = major >= 10 ? 29 + (major - 10) : 21;
+  }
   return { isAndroid: true, version: major, apiLevel };
 }
 
@@ -101,7 +113,7 @@ export function isLowQualityPreset(settings: Pick<PlayerSettings, 'graphicsPrese
 
 export function isLowEndGpuRenderer(gpuRenderer: string): boolean {
   if (!gpuRenderer) return false;
-  return /Mali-G31|Mali-G52|Mali-T|Adreno\s*\(TM\)\s*(3|4|50|610)|PowerVR|Vivante|SwiftShader|llvmpipe|softpipe/i.test(
+  return /Mali-400|Mali-450|Mali-G31|Mali-G52|Mali-T|Adreno\s*\(TM\)\s*(3|4|50|610)|Tegra|PowerVR|Vivante|SwiftShader|llvmpipe|softpipe/i.test(
     gpuRenderer
   );
 }
@@ -162,7 +174,10 @@ export function detectDeviceCapabilities(probe?: DeviceCapabilityProbeInput): De
     try {
       const canvas = document.createElement('canvas');
       const gl2 = canvas.getContext('webgl2');
-      const gl = gl2 || canvas.getContext('webgl');
+      const gl =
+        gl2 ||
+        canvas.getContext('webgl') ||
+        (canvas.getContext('experimental-webgl') as WebGLRenderingContext | null);
       if (gl) {
         webglVersion = gl2 ? 2 : 1;
         maxTextureSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 2048;
@@ -211,7 +226,8 @@ export function detectDeviceCapabilities(probe?: DeviceCapabilityProbeInput): De
   if (
     isSoftwareRenderer ||
     ramGb <= 2 ||
-    cpuCores <= 4 && platform === 'android' ||
+    (cpuCores <= 4 && platform === 'android') ||
+    (androidInfo.isAndroid && (androidInfo.version ?? 10) <= 7) ||
     isLowEndGpuRenderer(gpuRenderer) ||
     webglVersion === 1 ||
     maxTextureSize < 2048

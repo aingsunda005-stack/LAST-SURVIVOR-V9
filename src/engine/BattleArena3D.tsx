@@ -52,6 +52,7 @@ import {
 } from '../game/networkOptimizer';
 import {
   AdaptivePerformanceController,
+  detectDeviceCapabilities,
   getGraphicsPresetConfig,
   isLowQualityPreset,
 } from '../game/performance';
@@ -68,6 +69,7 @@ import {
   validateSafeDismountPosition,
   validateSpawnPosition,
 } from './collision';
+import { resolveBareboneTextureBudget } from './bareboneTextures';
 import {
   getWalkableFloorHeightSpatial,
   raycastCollidersAndGroundSpatial,
@@ -80,7 +82,6 @@ import {
   applyRuntimeRendererSettings,
   createConfiguredRenderer,
   detectSoftwareWebGL,
-  getEffectiveTextureSize,
 } from './threeHelpers';
 import { createDynamicSkyboxController } from './skyboxSystem';
 import {
@@ -296,13 +297,25 @@ export const BattleArena3D: React.FC<BattleArena3DProps> = ({
     scene.add(sunLight);
     scene.add(sunLight.target);
 
-    // Build Bermuda Battle Royale Island scaled to Device / Graphics Preset
+    // Build Bermuda Battle Royale Island scaled to Device / Graphics Preset + Barebone Texture Budget
+    const deviceCaps = detectDeviceCapabilities({
+      maxTextureSize: renderer.capabilities.maxTextureSize,
+    });
+    const texBudget = resolveBareboneTextureBudget(s, {
+      isSoftwareGl,
+      caps: deviceCaps,
+      deviceMaxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
+    });
     const world = buildBattleIslandWorld(scene, renderer, matchSeed, {
-      textureSize: getEffectiveTextureSize(s, isSoftwareGl),
+      textureSize: texBudget.targetSize,
       terrainSegs: presetCfg.terrainSegments,
       enableShadows: baseShadowsWanted,
-      lowEndMode: lowQ,
+      lowEndMode: lowQ || texBudget.lowMemoryMode,
       renderDistance: s.renderDistance,
+      enableMipmaps: texBudget.enableMipmaps,
+      streamTextures: texBudget.shouldStreamUpgrade,
+      atlasSize: texBudget.atlasSize,
+      useBumpMaps: texBudget.useBumpMaps,
     });
     const safeBuggySpawn = validateSpawnPosition(
       world.buggyPos.x,
@@ -2706,6 +2719,7 @@ export const BattleArena3D: React.FC<BattleArena3DProps> = ({
         canvas.removeEventListener('contextmenu', onContextMenu);
         window.removeEventListener('deviceorientation', onDeviceOrientation);
         window.removeEventListener('resize', onResize);
+        world.cancelTextureStreams?.();
         disposeObject3D(scene);
         world.texturesToDispose.forEach((t) => t.dispose());
         world.materialsToDispose.forEach((m) => m.dispose());

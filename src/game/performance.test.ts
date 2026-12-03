@@ -32,7 +32,31 @@ test('DEFAULT_SETTINGS stays within Firestore 30-key settings rule cap', () => {
   assert.ok([20, 30, 40, 60, 90].includes(DEFAULT_SETTINGS.fpsLimit));
 });
 
-test('parseAndroidVersionFromUserAgent recognizes Android 10 (API 29) through Android 15 (API 35)', () => {
+test('parseAndroidVersionFromUserAgent recognizes Android 5.0 (API 21) through Android 15 (API 35)', () => {
+  assert.deepEqual(
+    parseAndroidVersionFromUserAgent('Mozilla/5.0 (Linux; Android 5.0; SM-G900F) AppleWebKit/537.36'),
+    { isAndroid: true, version: 5, apiLevel: 21 }
+  );
+  assert.deepEqual(
+    parseAndroidVersionFromUserAgent('Mozilla/5.0 (Linux; Android 5.1.1; Moto E) AppleWebKit/537.36'),
+    { isAndroid: true, version: 5, apiLevel: 22 }
+  );
+  assert.deepEqual(
+    parseAndroidVersionFromUserAgent('Mozilla/5.0 (Linux; Android 6.0; Nexus 5) AppleWebKit/537.36'),
+    { isAndroid: true, version: 6, apiLevel: 23 }
+  );
+  assert.deepEqual(
+    parseAndroidVersionFromUserAgent('Mozilla/5.0 (Linux; Android 7.1.2; Redmi 4X) AppleWebKit/537.36'),
+    { isAndroid: true, version: 7, apiLevel: 25 }
+  );
+  assert.deepEqual(
+    parseAndroidVersionFromUserAgent('Mozilla/5.0 (Linux; Android 8.1.0; Redmi 6A) AppleWebKit/537.36'),
+    { isAndroid: true, version: 8, apiLevel: 27 }
+  );
+  assert.deepEqual(
+    parseAndroidVersionFromUserAgent('Mozilla/5.0 (Linux; Android 9; SM-A505F) AppleWebKit/537.36'),
+    { isAndroid: true, version: 9, apiLevel: 28 }
+  );
   assert.deepEqual(
     parseAndroidVersionFromUserAgent('Mozilla/5.0 (Linux; Android 10; SM-A107F) AppleWebKit/537.36'),
     { isAndroid: true, version: 10, apiLevel: 29 }
@@ -50,6 +74,34 @@ test('parseAndroidVersionFromUserAgent recognizes Android 10 (API 29) through An
     { isAndroid: true, version: 15, apiLevel: 35 }
   );
   assert.equal(parseAndroidVersionFromUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64)').isAndroid, false);
+});
+
+test('Android 5.0 Lollipop 2GB RAM WebGL1 device auto-calibrates safely to Low Barebone profile', () => {
+  const lollipopCaps = detectDeviceCapabilities({
+    userAgent: 'Mozilla/5.0 (Linux; Android 5.0; Galaxy S5)',
+    deviceMemory: 2,
+    hardwareConcurrency: 4,
+    screenWidth: 1280,
+    screenHeight: 720,
+    gpuRenderer: 'Adreno (TM) 330',
+    webglVersion: 1,
+    maxTextureSize: 2048,
+  });
+
+  assert.equal(lollipopCaps.platform, 'android');
+  assert.equal(lollipopCaps.androidVersion, 5);
+  assert.equal(lollipopCaps.androidApiLevel, 21);
+  assert.equal(lollipopCaps.graphicsApi, 'WebGL 1 / OpenGL ES 2.0');
+  assert.equal(lollipopCaps.recommendedTier, 'low');
+  assert.equal(lollipopCaps.recommendedLowEndMode, true);
+  assert.equal(lollipopCaps.supportsMsaa, false);
+  assert.equal(lollipopCaps.supportsHighRefresh, false);
+
+  const opt = computeAutoOptimizedSettings(DEFAULT_SETTINGS, lollipopCaps);
+  assert.equal(opt.graphicsPreset, 'Low');
+  assert.equal(opt.textureQuality, 'Low');
+  assert.equal(opt.shadowQuality, 'Off');
+  assert.equal(opt.fpsLimit, 30);
 });
 
 test('classifyAspectRatio identifies 16:9, 18:9, 19:9, and 20:9 mobile landscape screens', () => {

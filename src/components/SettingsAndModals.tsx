@@ -605,7 +605,7 @@ export const SettingsPanel: React.FC<{
                 <div className="flex items-center gap-2">
                   <Smartphone className="w-4 h-4 text-amber-400" />
                   <span className="font-bold text-white uppercase tracking-wider">
-                    Auto Device Detection & Android 10+ Optimizer
+                    Auto Device Detection & Android 5.0+ Optimizer
                   </span>
                 </div>
                 <span className="px-2 py-0.5 bg-amber-500/15 border border-amber-400/50 text-amber-300 font-semibold uppercase text-[10px]">
@@ -618,7 +618,7 @@ export const SettingsPanel: React.FC<{
                   <span className="text-slate-400 block">Platform / OS</span>
                   <span className="font-semibold text-white">
                     {deviceCaps.platform === 'android'
-                      ? `Android ${deviceCaps.androidVersion ?? 10} (API ${deviceCaps.androidApiLevel ?? 29})`
+                      ? `Android ${deviceCaps.androidVersion ?? 5} (API ${deviceCaps.androidApiLevel ?? 21})`
                       : deviceCaps.platform === 'ios'
                       ? 'iOS'
                       : 'Desktop / WebGL'}
@@ -675,7 +675,7 @@ export const SettingsPanel: React.FC<{
             <div>
               <p className="font-semibold text-white mb-1">Graphics Quality Preset</p>
               <p className="text-[11px] text-slate-400 mb-2">
-                Low (Shadow OFF, AA OFF, Texture 128px, 30 FPS) · Medium (40 FPS) · High (60 FPS) · Ultra (90 FPS jika didukung)
+                Low (Barebone 128px ringan, Shadow OFF, 30 FPS) · Medium (Barebone 256px bermotif, 40 FPS) · High (Barebone 512px detail, 60 FPS) · Ultra (90 FPS jika didukung)
               </p>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {(['Low', 'Medium', 'High', 'Ultra'] as CanonicalGraphicsPreset[]).map((p) => {
@@ -737,16 +737,16 @@ export const SettingsPanel: React.FC<{
               </label>
 
               <label className="block">
-                <span className="text-slate-300 block mb-1">Texture Quality</span>
+                <span className="text-slate-300 block mb-1">Barebone Texture Quality</span>
                 <select
                   data-testid="select-texture-quality"
                   value={draftSettings.textureQuality}
                   onChange={(e) => updateSetting('textureQuality', e.target.value as TextureQuality)}
                   className="w-full bg-slate-950 border border-slate-700 px-3 py-2 text-white"
                 >
-                  <option value="Low">Low (128px · Minimal VRAM)</option>
-                  <option value="Medium">Medium (256px · Balanced)</option>
-                  <option value="High">High (512px · Full Detail)</option>
+                  <option value="Low">Low (128px Barebone · Minimal VRAM)</option>
+                  <option value="Medium">Medium (256px Barebone Motif · Balanced)</option>
+                  <option value="High">High (512px Barebone Detail · Full)</option>
                 </select>
               </label>
 

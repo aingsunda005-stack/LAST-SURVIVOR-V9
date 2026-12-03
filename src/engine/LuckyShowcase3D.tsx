@@ -6,6 +6,9 @@ import {
   applyEnvironmentMap,
   createManagedFrameLoop,
   detectSoftwareWebGL,
+  getEffectiveTextureSize,
+  makeArenaDeckTexture,
+  makeMetalPanelTexture,
 } from './threeHelpers';
 import {
   CharacterRig,
@@ -156,10 +159,16 @@ export const LuckyShowcase3D: React.FC<LuckyShowcase3DProps> = ({
     container.appendChild(renderer.domElement);
 
     const particleCount = lowQuality ? 14 : 42;
+    const stageTexSize = getEffectiveTextureSize(
+      settings,
+      isSoftwareGl,
+      renderer.capabilities.maxTextureSize
+    );
+    const stageMipmaps = !lowQuality && !isSoftwareGl;
 
     // ---------------- SCENE A: CENTER EVENT BANNER (DUAL 3D CHARACTERS) ----------------
     const bannerScene = new THREE.Scene();
-    const bannerEnv = applyEnvironmentMap(renderer, bannerScene);
+    const bannerEnv = applyEnvironmentMap(renderer, bannerScene, lowQuality || isSoftwareGl);
     const bannerCamera = new THREE.PerspectiveCamera(36, 1.2, 0.1, 60);
     bannerCamera.position.set(0, 1.42, 4.05);
     bannerCamera.lookAt(0, 1.06, 0);
@@ -198,7 +207,7 @@ export const LuckyShowcase3D: React.FC<LuckyShowcase3DProps> = ({
 
     // ---------------- SCENE B: RIGHT 3D CHARACTER SHOWCASE ----------------
     const stageScene = new THREE.Scene();
-    const stageEnv = applyEnvironmentMap(renderer, stageScene);
+    const stageEnv = applyEnvironmentMap(renderer, stageScene, lowQuality || isSoftwareGl);
     const stageCamera = new THREE.PerspectiveCamera(35, 0.9, 0.1, 60);
     stageCamera.position.set(0, 1.28, 3.8);
     stageCamera.lookAt(0, 0.96, 0);
@@ -214,15 +223,18 @@ export const LuckyShowcase3D: React.FC<LuckyShowcase3DProps> = ({
     sFill.position.set(3.5, 2.0, -3.0);
     stageScene.add(sFill);
 
-    // Stepped Circular Purple Stage Pedestal
+    // Stepped Circular Barebone Stage Pedestal
+    const plinthBaseTex = makeMetalPanelTexture(stageTexSize, stageMipmaps);
+    const plinthTopTex = makeArenaDeckTexture(stageTexSize, stageMipmaps);
+    plinthTopTex.repeat.set(3, 3);
     const plinthBase = new THREE.Mesh(
       new THREE.CylinderGeometry(1.22, 1.38, 0.14, 40),
-      new THREE.MeshStandardMaterial({ color: 0x160e2a, roughness: 0.32, metalness: 0.82 })
+      new THREE.MeshStandardMaterial({ map: plinthBaseTex, color: 0x3b2868, roughness: 0.34, metalness: 0.78 })
     );
     plinthBase.position.y = -0.07;
     const plinthTop = new THREE.Mesh(
       new THREE.CylinderGeometry(1.06, 1.15, 0.06, 40),
-      new THREE.MeshStandardMaterial({ color: 0x221442, roughness: 0.25, metalness: 0.88 })
+      new THREE.MeshStandardMaterial({ map: plinthTopTex, color: 0x6d50a8, roughness: 0.28, metalness: 0.76 })
     );
     plinthTop.position.y = 0.03;
 
@@ -419,6 +431,8 @@ export const LuckyShowcase3D: React.FC<LuckyShowcase3DProps> = ({
       (stageParticles.material as THREE.Material).dispose();
       bannerEnv.dispose();
       stageEnv.dispose();
+      plinthBaseTex.dispose();
+      plinthTopTex.dispose();
       renderer.dispose();
     };
   }, [settings.antiAliasing, settings.autoLowEndMode, settings.graphicsPreset, settings.resolutionScale]);
